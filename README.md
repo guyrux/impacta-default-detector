@@ -88,6 +88,8 @@ A classe `1` é tratada pelo código como a classe positiva. A interpretação d
 │   │   └── cleaned_credit_risk_dataset.csv
 │   └── raw/
 │       └── credit_risk_dataset.csv
+├── default_detector/
+│   └── app/              # auxiliares das páginas Streamlit
 ├── figures/
 ├── poetry.lock
 └── pyproject.toml

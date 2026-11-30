@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-import pandas as pd
 import streamlit as st
 
-from default_detector.analysis import (
-    build_analysis_payload,
-    get_project_root,
-    load_credit_dataset,
-    save_analysis_payload,
-)
+from default_detector.analysis import get_project_root
+from default_detector.app.common import inject_css
+from default_detector.app.results import header, info_card, kpi_grid, section_header
+from default_detector.app.results_data import ensure_payload
 from default_detector.charts import (
     plot_categorical_rates,
     plot_cv_summary,
@@ -26,141 +20,11 @@ ROOT = get_project_root()
 JSON_PATH = ROOT / "artifacts" / "analysis_results.json"
 
 
-def inject_css() -> None:
-    css_path = ROOT / "static" / "style.css"
-    if css_path.exists():
-        st.markdown(f"<style>{css_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
-
-
-def header() -> None:
-    st.markdown(
-        """
-        <div class="app-header">
-          <span class="eyebrow">Projeto de dados &middot; Classifica&ccedil;&atilde;o bin&aacute;ria</span>
-          <h1>Risco de cr&eacute;dito: quem vai deixar de pagar?</h1>
-          <p class="subtitle">
-            Da auditoria de qualidade &agrave; compara&ccedil;&atilde;o de modelos &mdash; Regress&atilde;o Logistica e
-            Random Forest com valida&ccedil;&atilde;o cruzada estratificada, importa&ccedil;&atilde;o por permuta&ccedil;&atilde;o e
-            diagn&oacute;stico por subgrupo.
-          </p>
-          <button class="btn-orange">Carregar meu analysis_results.json</button>
-          <span class="header-hint">Exibindo resultados de refer&ecirc;ncia do credit_risk_dataset</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def ensure_payload() -> dict:
-    """Garante que o payload JSON exista e seja válido, gerando-o quando ausente
-    ou corrompido."""
-    needs_generation = not JSON_PATH.exists()
-    if not needs_generation:
-        try:
-            with JSON_PATH.open("r", encoding="utf-8") as handle:
-                return json.load(handle)
-        except (json.JSONDecodeError, OSError):
-            needs_generation = True
-
-    if needs_generation:
-        with st.spinner("Gerando an&aacute;lise e payload JSON (pode demorar)..."):
-            df = load_credit_dataset(ROOT)
-            payload = build_analysis_payload(df, ROOT)
-            save_analysis_payload(payload, ROOT, JSON_PATH)
-        with JSON_PATH.open("r", encoding="utf-8") as handle:
-            return json.load(handle)
-    return {}
-
-
-def kpi_grid(payload: dict) -> None:
-    dataset = payload["dataset"]
-    quality = payload["quality"]
-    models_test = payload["models_test"]
-    best_model = payload["best_model"]
-    split = payload["split"]
-
-    total_rows = dataset["rows"]
-    n_cols = dataset["columns"]
-    class_dist = payload["class_distribution"]
-    total = sum(class_dist.values())
-    pos_rate = (class_dist.get("1", 0) / total * 100) if total else 0.0
-    n_positive = int(class_dist.get("1", 0))
-    best_roc = models_test[best_model]["roc_auc"] if best_model in models_test else 0.0
-    best_recall = models_test[best_model]["recall"] if best_model in models_test else 0.0
-    test_rows = split["test_rows"]
-
-    cards = [
-        {
-            "label": "REGISTROS",
-            "value": f"{total_rows:,}".replace(",", "."),
-            "sub": f"{n_cols} colunas",
-        },
-        {
-            "label": "TAXA DE INADIMPLÊNCIA",
-            "value": f"{pos_rate:.1f}%",
-            "sub": f"{n_positive:,} eventos positivos".replace(",", "."),
-        },
-        {
-            "label": "MELHOR MODELO",
-            "value": f"{best_roc * 100:.1f}%",
-            "sub": f"ROC-AUC &middot; {best_model}",
-        },
-        {
-            "label": "RECALL NO TESTE",
-            "value": f"{best_recall * 100:.1f}%",
-            "sub": f"{test_rows:,} linhas de teste".replace(",", "."),
-        },
-    ]
-
-    html = '<div class="kpi-grid">'
-    for card in cards:
-        html += (
-            '<div class="kpi-card">'
-            f'<div class="kpi-label">{card["label"]}</div>'
-            f'<div class="kpi-value">{card["value"]}</div>'
-            f'<p class="kpi-sub">{card["sub"]}</p>'
-            "</div>"
-        )
-    html += "</div>"
-    st.markdown(html, unsafe_allow_html=True)
-
-
-def section_header(num: str, title: str, subtitle: str | None = None) -> None:
-    sub_html = f'<p class="section-subtitle">{subtitle}</p>' if subtitle else ""
-    st.markdown(
-        f"""
-        <div class="section">
-          <div class="section-header">
-            <span class="section-number">{num}</span>
-            <h2 class="section-title">{title}</h2>
-          </div>
-          {sub_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def info_card(title: str, body_html: str) -> None:
-    st.markdown(
-        f"""
-        <div class="info-card">
-          <div style="font-weight:700; font-size:0.85rem; text-transform:uppercase;
-                      letter-spacing:0.06em; color:var(--text-muted); margin-bottom:10px;">
-            {title}
-          </div>
-          {body_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
 def main() -> None:
     st.set_page_config(page_title="Resultados — Data Avengers", layout="wide")
-    inject_css()
+    inject_css(ROOT)
 
-    payload = ensure_payload()
+    payload = ensure_payload(ROOT, JSON_PATH)
 
     header()
     kpi_grid(payload)

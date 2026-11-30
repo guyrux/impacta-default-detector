@@ -52,6 +52,12 @@ reprodutibilidade, métricas documentadas) em cada etapa.
   modelagem e geração/gravação do payload JSON. Fonte da verdade para as constantes de colunas
   (`NUM_COLUMNS`, `CAT_COLUMNS`, `TARGET_COLUMN`).
 - `default_detector/plots.py`: funções de gráficos (paleta seaborn `rocket`, tema `whitegrid`).
+- `default_detector/app/`: auxiliares das páginas do Streamlit, separados por página e por
+  tipo de lógica. `common.py` (CSS compartilhado), `results.py` e `results_data.py`
+  (interface e obtenção de dados da página Resultados), `inference.py` e
+  `inference_logic.py` (interface e lógica pura da página Inferência). Sem constantes globais
+  `ROOT`/`JSON_PATH`/`MODEL_PATH`: viram parâmetros das funções. Módulos seguros para
+  importação, sem efeitos colaterais.
 - `analyze_python.py`: shim na raiz que chama `default_detector.analyze_python.main()`;
   preferir executar com `poetry run python -m default_detector.analyze_python`. Duplica a
   lógica do pacote; ao alterar regras de análise, mantenha os dois coerentes.
