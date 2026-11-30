@@ -4,6 +4,12 @@ Projeto acadêmico desenvolvido para a disciplina **Data Modeling**, do curso **
 
 A equipe Data Avengers explora dados de crédito e compara modelos de classificação para analisar a variável `status do empréstimo`.
 
+A aplicação também está publicada em: https://impacta-data-avengers-default-detector.streamlit.app/
+
+Demonstração da navegação na aplicação:
+
+![Demonstração da aplicação](assets/demo.gif)
+
 ## Fonte dos dados
 
 O conjunto de dados tem como referência o [Credit Risk Dataset no Kaggle](https://www.kaggle.com/datasets/laotse/credit-risk-dataset/data).
