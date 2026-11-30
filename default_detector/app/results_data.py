@@ -25,10 +25,20 @@ def ensure_payload(root: Path, json_path: Path) -> dict[str, Any]:
             needs_generation = True
 
     if needs_generation:
-        with st.spinner("Gerando an&aacute;lise e payload JSON (pode demorar)..."):
-            df = load_credit_dataset(root)
-            payload = build_analysis_payload(df, root)
-            save_analysis_payload(payload, root, json_path)
-        with json_path.open("r", encoding="utf-8") as handle:
-            return json.load(handle)
+        return regenerate_payload(root, json_path)
     return {}
+
+
+def regenerate_payload(root: Path, json_path: Path) -> dict[str, Any]:
+    """Reavalia a base atual (CSV) e regrava ``analysis_results.json``.
+
+    Recalcula todas as métricas/estatísticas do payload. Os modelos treinados
+    durante a análise servem apenas ao cálculo das métricas e não são
+    persistidos (o modelo de inferência não é alterado).
+    """
+    with st.spinner("Reavaliando a base atual (pode demorar)..."):
+        df = load_credit_dataset(root)
+        payload = build_analysis_payload(df, root)
+        save_analysis_payload(payload, root, json_path)
+    with json_path.open("r", encoding="utf-8") as handle:
+        return json.load(handle)

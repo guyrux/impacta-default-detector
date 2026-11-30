@@ -1,4 +1,5 @@
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -139,3 +140,39 @@ def test_inference_logic_does_not_import_streamlit():
                 imported_modules.add(node.module.split(".")[0])
     assert "streamlit" not in imported_modules
     assert "st" not in logic.__dict__
+
+
+def test_regenerate_payload_writes_json(tmp_path: Path, monkeypatch):
+    import default_detector.app.results_data as rd
+
+    fake_payload = {"ok": True}
+
+    class FakeSpinner:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(rd.st, "spinner", lambda *a, **k: FakeSpinner())
+    monkeypatch.setattr(rd, "load_credit_dataset", lambda root: "df")
+    monkeypatch.setattr(rd, "build_analysis_payload", lambda df, root: fake_payload)
+    saved = {}
+
+    def fake_save(payload, root, json_path):
+        saved["payload"] = payload
+        saved["root"] = root
+        saved["path"] = json_path
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(payload), encoding="utf-8")
+        return json_path
+
+    monkeypatch.setattr(rd, "save_analysis_payload", fake_save)
+
+    json_path = tmp_path / "artifacts" / "analysis_results.json"
+    result = rd.regenerate_payload(tmp_path, json_path)
+
+    assert saved["payload"] == fake_payload
+    assert saved["path"] == json_path
+    assert result == fake_payload
+    assert json_path.exists()

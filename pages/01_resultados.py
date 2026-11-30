@@ -4,8 +4,14 @@ import streamlit as st
 
 from default_detector.analysis import get_project_root
 from default_detector.app.common import inject_css
-from default_detector.app.results import header, info_card, kpi_grid, section_header
-from default_detector.app.results_data import ensure_payload
+from default_detector.app.results import (
+    header,
+    info_card,
+    kpi_grid,
+    reevaluate_button,
+    section_header,
+)
+from default_detector.app.results_data import ensure_payload, regenerate_payload
 from default_detector.charts import (
     plot_categorical_rates,
     plot_cv_summary,
@@ -27,6 +33,9 @@ def main() -> None:
     payload = ensure_payload(ROOT, JSON_PATH)
 
     header()
+    if reevaluate_button():
+        payload = regenerate_payload(ROOT, JSON_PATH)
+        st.success("Análise refeita e analysis_results.json atualizado.")
     kpi_grid(payload)
 
     # ------------------------------------------------------------------

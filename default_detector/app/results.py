@@ -14,12 +14,28 @@ def header() -> None:
             Random Forest com valida&ccedil;&atilde;o cruzada estratificada, importa&ccedil;&atilde;o por permuta&ccedil;&atilde;o e
             diagn&oacute;stico por subgrupo.
           </p>
-          <button class="btn-orange">Carregar meu analysis_results.json</button>
           <span class="header-hint">Exibindo resultados de refer&ecirc;ncia do credit_risk_dataset</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+
+def reevaluate_button() -> bool:
+    """Botão para reavaliar a base atual e regenerar ``analysis_results.json``.
+
+    Retorna ``True`` quando o usuário clica no botão.
+    """
+    col_button, col_hint = st.columns([1, 3])
+    with col_button:
+        clicked = st.button("Avaliar base atual", key="avaliar_base_atual")
+    with col_hint:
+        st.markdown(
+            '<span class="header-hint">Reavalia a base atual e regrava '
+            "analysis_results.json</span>",
+            unsafe_allow_html=True,
+        )
+    return bool(clicked)
 
 
 def kpi_grid(payload: dict) -> None:
