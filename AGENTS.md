@@ -49,21 +49,34 @@ reprodutibilidade, métricas documentadas) em cada etapa.
 ## Estrutura
 
 - `default_detector/analysis.py`: carga, validação, qualidade, estatísticas descritivas,
-  modelagem e geração/gravação do payload JSON. Fonte da verdade para as constantes de colunas
-  (`NUM_COLUMNS`, `CAT_COLUMNS`, `TARGET_COLUMN`).
-- `default_detector/plots.py`: funções de gráficos (paleta seaborn `rocket`, tema `whitegrid`).
+  modelagem, validação fora da distribuição, política de aceite e geração/gravação do payload
+  JSON. Fonte da verdade para as constantes de colunas (`NUM_COLUMNS`, `CAT_COLUMNS`,
+  `TARGET_COLUMN`) e para as regras de avaliação (`ACCEPTANCE_TARGET`, `ACCEPTANCE_RATES`,
+  `LGD_SCENARIOS`, `EVALUATION_METRICS`). `build_preprocessor()` e `build_estimators()`
+  concentram o pré-processamento e os modelos; `distribution_shift_validation()`,
+  `acceptance_curve()` e `max_acceptance_for_target()` produzem as seções correspondentes do
+  payload.
+- `default_detector/plots.py`: gráficos matplotlib para figuras e notebooks (paleta seaborn
+  `rocket`, tema `whitegrid`).
+- `default_detector/charts.py`: gráficos Plotly usados pelo aplicativo Streamlit. Quando um
+  gráfico precisar aparecer nos dois lugares, mantenha as versões coerentes.
 - `default_detector/app/`: auxiliares das páginas do Streamlit, separados por página e por
   tipo de lógica. `common.py` (CSS compartilhado), `results.py` e `results_data.py`
   (interface e obtenção de dados da página Resultados), `inference.py` e
-  `inference_logic.py` (interface e lógica pura da página Inferência). Sem constantes globais
+  `inference_logic.py` (interface e lógica pura da página Inferência, incluindo `build_record`,
+  `validate_record`, `apply_policy` e `format_display_value`). Sem constantes globais
   `ROOT`/`JSON_PATH`/`MODEL_PATH`: viram parâmetros das funções. Módulos seguros para
   importação, sem efeitos colaterais.
+- `app.py` e `pages/`: ponto de entrada e páginas do aplicativo Streamlit
+  (`01_resultados.py` e `02_inferencia.py`).
 - `analyze_python.py`: shim na raiz que chama `default_detector.analyze_python.main()`;
   preferir executar com `poetry run python -m default_detector.analyze_python`. O módulo do
   pacote reaproveita as funções de `analysis.py` e `plots.py` para gerar JSON, figuras, modelo
   e CSV intermediário, sem duplicar regras de análise.
-- `notebooks/`: notebooks das fases do CRISP-ML(Q). Eles importam do pacote, em vez de
-  redefinir a lógica.
+- `notebooks/`: notebooks das fases do CRISP-ML(Q), nomeados `NN - <fase>.ipynb`. Eles importam
+  do pacote, em vez de redefinir a lógica. `04 - evaluation.ipynb` consome os artefatos já
+  gerados e não retreina modelos; quando o payload mudar, reexecute-o e salve as saídas no
+  próprio notebook.
 - `tests/`: testes com pytest.
 - `data/raw/`: dados de entrada (`credit_risk_dataset.csv`); `data/interim/`: saídas
   intermediárias.
@@ -77,7 +90,10 @@ reprodutibilidade, métricas documentadas) em cada etapa.
   `"Percentual da renda comprometido com o empréstimo"`). Não renomeie nem normalize colunas;
   use as constantes de `analysis.py`.
 - Alvo binário `status do empréstimo`; a classe `1` é a positiva.
-- Arquivos `data/*/*.csv` são ignorados pelo git. Nunca faça commit de dados.
+- `data/interim/` é ignorado pelo git (exceto o `.gitkeep`): o CSV intermediário é regenerado
+  localmente e não deve ser versionado. O único CSV versionado é
+  `data/raw/credit_risk_dataset.csv`, por causa do deploy no Streamlit Cloud. Não faça commit
+  de outros dados.
 
 ## Convenções de código
 
@@ -91,6 +107,16 @@ reprodutibilidade, métricas documentadas) em cada etapa.
 - Todo o pré-processamento fica dentro de `Pipeline`/`ColumnTransformer`, para evitar
   vazamento de dados. A imputação dos modelos não é aplicada ao CSV exportado em
   `data/interim/`.
+- As flags de valor ausente de `tempo de emprego` e `taxa de juros do empréstimo` são criadas
+  por `SimpleImputer(add_indicator=True)` dentro do pipeline. Não preencha esses nulos antes
+  do pipeline nem desative as flags sem justificar.
+- A validação fora da distribuição usa cortes por valor de `Tempo de histórico de crédito`,
+  com treino estritamente menor que o teste. Ela é uma proxy da passagem do tempo, não uma
+  validação temporal real; não altere os cortes sem motivo explícito.
+- A meta de inadimplência entre aceitos (7%) é definida apenas em `ACCEPTANCE_TARGET`. Ao
+  alterá-la, atualize os textos de interface, o notebook e o README que citam o percentual.
+- DataFrames exibidos no Streamlit devem ter colunas de tipo único (converta para `str` quando
+  misturarem número e texto) para continuar compatível com o Arrow.
 - Métricas no JSON são arredondadas (4 casas; importância por permutação com 5) e convertidas
   para tipos nativos (`float`/`int`) antes da serialização. O JSON é gravado com
   `ensure_ascii=False, indent=2`.
@@ -101,6 +127,7 @@ reprodutibilidade, métricas documentadas) em cada etapa.
 
 - Executar: `poetry run pytest`.
 - Testes de gráficos usam o backend `Agg` (`matplotlib.use("Agg")`).
+- `streamlit.testing.v1.AppTest` pode validar as páginas do app sem abrir o navegador.
 
 ## Deploy (Streamlit Cloud)
 
@@ -112,13 +139,15 @@ de não commitar dados):
 - `data/raw/credit_risk_dataset.csv`: dataset de entrada.
 - `models/best_model.joblib`: modelo treinado para inferência.
 - `artifacts/analysis_results.json`: payload de métricas e estatísticas.
-- `requirements.txt`: dependências de runtime instaladas pelo cloud.
+- `requirements.txt`: dependências de runtime instaladas pelo cloud. Mantenha-o coerente com
+  as dependências de runtime do `pyproject.toml`.
 
 Não remova esses arquivos do versionamento sem atualizar o `app.py` e as páginas em
 `pages/`, pois o app não consegue gerá-los ou treiná-los em runtime no cloud.
 
 ## Cuidados
 
-- Regenerar `figures/` e `artifacts/` altera arquivos versionados. Só faça isso quando for
-  intencional.
+- Regenerar a análise sobrescreve `figures/`, `artifacts/analysis_results.json`,
+  `models/best_model.joblib` e o CSV local em `data/interim/`. Só faça isso quando for
+  intencional e revise o diff dos arquivos versionados.
 - Mensagens de commit seguem Conventional Commits em inglês (`feat:`, `chore:`, ...).
