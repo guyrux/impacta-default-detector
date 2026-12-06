@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
 from default_detector.analysis import get_project_root
@@ -13,10 +14,13 @@ from default_detector.app.results import (
 )
 from default_detector.app.results_data import ensure_payload, regenerate_payload
 from default_detector.charts import (
+    plot_acceptance_curve,
     plot_categorical_rates,
     plot_cv_summary,
     plot_metrics_radar,
+    plot_null_ablation,
     plot_numeric_correlation,
+    plot_oot_auc,
     plot_permutation_importance,
     plot_subgroup_diagnostics,
     plot_target_distribution,
@@ -218,9 +222,232 @@ def main() -> None:
     st.divider()
 
     # ------------------------------------------------------------------
-    # 04 Explicabilidade e equidade
+    # 04 Validação fora da distribuição
     # ------------------------------------------------------------------
-    section_header("04", "Explicabilidade e equidade",
+    section_header(
+        "04",
+        "Validação fora da distribuição",
+        "Treino nas faixas antigas de tempo de histórico de crédito e teste nas faixas "
+        "mais longas &mdash; proxy temporal, não passagem real do tempo.",
+    )
+
+    oot = payload.get("oot_validation")
+    if not oot:
+        st.info("Regenere a análise para calcular a validação fora da distribuição.")
+    else:
+        col_oot_chart, col_oot_table = st.columns([1.15, 1])
+        with col_oot_chart:
+            st.markdown("<div class='info-card'>", unsafe_allow_html=True)
+            st.plotly_chart(plot_oot_auc(oot), width="stretch")
+            st.markdown("</div>", unsafe_allow_html=True)
+        with col_oot_table:
+            rows = []
+            for fold in oot["folds"]:
+                rows.append(
+                    {
+                        "Fold": fold["fold"],
+                        "Treino (histórico)": (
+                            f"{int(fold['train_min'])}–{int(fold['train_max'])}"
+                        ),
+                        "Teste (histórico)": (
+                            f"{int(fold['test_min'])}–{int(fold['test_max'])}"
+                        ),
+                        "AUC Logística": fold["models"]["Regressão Logística"][
+                            "roc_auc"
+                        ],
+                        "AUC Random Forest": fold["models"]["Random Forest"][
+                            "roc_auc"
+                        ],
+                    }
+                )
+            holdout = oot["holdout"]
+            rows.append(
+                {
+                    "Fold": "Holdout",
+                    "Treino (histórico)": (
+                        f"{int(holdout['train_min'])}–{int(holdout['train_max'])}"
+                    ),
+                    "Teste (histórico)": (
+                        f"{int(holdout['test_min'])}–{int(holdout['test_max'])}"
+                    ),
+                    "AUC Logística": holdout["models"]["Regressão Logística"][
+                        "roc_auc"
+                    ],
+                    "AUC Random Forest": holdout["models"]["Random Forest"]["roc_auc"],
+                }
+            )
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        st.caption(
+            "O holdout usa "
+            f"{holdout['train_fraction']:.1%} da base no treino. "
+            "A variável de histórico é correlacionada com a idade, então o teste "
+            "mede a extrapolação para outro perfil de cliente, e não o tempo."
+        )
+
+    st.divider()
+
+    # ------------------------------------------------------------------
+    # 05 Política de aceite
+    # ------------------------------------------------------------------
+    section_header(
+        "05",
+        "Política de aceite",
+        "Meta por apetite de risco: até 7% de inadimplência entre os aceitos.",
+    )
+
+    acceptance = payload.get("acceptance")
+    if not acceptance:
+        st.info("Regenere a análise para calcular a política de aceite.")
+    else:
+        maximum = acceptance["test"]["max_acceptance"]
+        if maximum.get("met"):
+            c1, c2, c3, c4 = st.columns(4)
+            with c1:
+                st.metric(
+                    "Aceite máximo (teste)",
+                    f"{maximum['realized_acceptance_rate']:.0%}",
+                )
+            with c2:
+                st.metric(
+                    "Inadimplência entre aceitos",
+                    f"{maximum['bad_rate_accepted']:.1%}",
+                )
+            with c3:
+                st.metric(
+                    "Inadimplentes rejeitados",
+                    f"{maximum['rejected_bad_recall']:.1%}",
+                )
+            with c4:
+                st.metric("Limiar de corte", f"{maximum['threshold']:.3f}")
+
+        target_rate = int(
+            round(float(maximum.get("realized_acceptance_rate", 0.8)) * 100)
+        )
+        selected_rate = (
+            st.slider(
+                "Taxa de aceite simulada",
+                min_value=50,
+                max_value=100,
+                value=max(50, min(100, target_rate)),
+                step=1,
+                format="%d%%",
+            )
+            / 100.0
+        )
+        curve = acceptance["test"]["curve"]
+        selected = min(
+            curve,
+            key=lambda row: abs(
+                float(row["requested_acceptance_rate"]) - selected_rate
+            ),
+        )
+
+        col_curve, col_selected = st.columns([1.25, 1])
+        with col_curve:
+            st.markdown("<div class='info-card'>", unsafe_allow_html=True)
+            st.plotly_chart(
+                plot_acceptance_curve(acceptance, selected_rate=selected_rate),
+                width="stretch",
+            )
+            st.markdown("</div>", unsafe_allow_html=True)
+        with col_selected:
+            st.metric("Taxa de aceite", f"{selected['realized_acceptance_rate']:.0%}")
+            st.metric(
+                "Inadimplência entre aceitos",
+                f"{selected['bad_rate_accepted']:.2%}",
+            )
+            st.metric(
+                "Inadimplentes rejeitados",
+                f"{selected['rejected_bad_recall']:.1%}",
+            )
+            profit = selected.get("profit", {})
+            if profit:
+                st.metric(
+                    "Lucro no cenário LGD 60%",
+                    f"R$ {float(profit.get('0.6', 0)):,.0f}".replace(",", "."),
+                )
+
+        cv_report = acceptance["cv"].get(acceptance["test"]["model"], {})
+        oot_report = acceptance.get("oot", {})
+        checks = []
+        if cv_report:
+            checks.append(
+                "todos os folds da CV respeitam a meta"
+                if cv_report["target_met_all_folds"]
+                else "a meta não é respeitada em todos os folds da CV"
+            )
+        if oot_report:
+            checks.append(
+                "todos os folds e o holdout fora da distribuição respeitam a meta"
+                if oot_report.get("target_met_all_folds")
+                and oot_report.get("target_met_holdout")
+                else "a meta não é respeitada em algum corte fora da distribuição"
+            )
+        if checks:
+            st.caption("Verificação da meta: " + "; ".join(checks) + ".")
+
+    st.divider()
+
+    # ------------------------------------------------------------------
+    # 06 Flags de valores ausentes
+    # ------------------------------------------------------------------
+    section_header(
+        "06",
+        "Flags de valores ausentes",
+        "A ausência de tempo de emprego é informativa; a ausência da taxa de juros "
+        "quase não muda a inadimplência.",
+    )
+
+    missing_target_rate = quality.get("missing_target_rate", {})
+    ablation = payload.get("null_flag_ablation")
+    if missing_target_rate:
+        rate_rows = [
+            {
+                "Coluna": column,
+                "Nulos": values["missing_count"],
+                "% nulos": values["missing_pct"],
+                "Inadimplência com nulo": values["target_rate_with_missing"],
+                "Inadimplência sem nulo": values["target_rate_without_missing"],
+                "Diferença": values["difference"],
+            }
+            for column, values in missing_target_rate.items()
+        ]
+        st.dataframe(
+            pd.DataFrame(rate_rows),
+            width="stretch",
+            hide_index=True,
+        )
+
+    if ablation:
+        metric_labels = {
+            "ROC-AUC": "roc_auc",
+            "AP": "average_precision",
+            "F1": "f1",
+            "Recall": "recall",
+            "Precisão": "precision",
+        }
+        selected_label = st.selectbox(
+            "Métrica da ablação", list(metric_labels), index=0
+        )
+        st.markdown("<div class='info-card'>", unsafe_allow_html=True)
+        st.plotly_chart(
+            plot_null_ablation(ablation, metric_labels[selected_label]),
+            width="stretch",
+        )
+        st.markdown("</div>", unsafe_allow_html=True)
+        st.caption(
+            "As flags são criadas dentro do pipeline. A ablação usa a mesma "
+            "divisão de teste e o mesmo StratifiedKFold."
+        )
+    else:
+        st.info("Regenere a análise para calcular a ablação das flags.")
+
+    st.divider()
+
+    # ------------------------------------------------------------------
+    # 07 Explicabilidade e equidade
+    # ------------------------------------------------------------------
+    section_header("07", "Explicabilidade e equidade",
                    "Import&acirc;ncia por permuta&ccedil;&atilde;o (queda no ROC-AUC) e diagn&oacute;stico por subgrupo &mdash; Random Forest.")
 
     col_imp, col_sub = st.columns([1, 1.2])
@@ -247,9 +474,9 @@ def main() -> None:
     st.divider()
 
     # ------------------------------------------------------------------
-    # 05 Leitura do cientista
+    # 08 Leitura do cientista
     # ------------------------------------------------------------------
-    section_header("05", "Leitura do cientista", "Conclus&otilde;es e pr&oacute;ximos passos.")
+    section_header("08", "Leitura do cientista", "Conclus&otilde;es e pr&oacute;ximos passos.")
 
     col_sinal, col_modelo, col_passos = st.columns([1, 1, 1])
     with col_sinal:

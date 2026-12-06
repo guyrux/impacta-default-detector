@@ -247,3 +247,151 @@ def plot_subgroup_diagnostics(
         legend=dict(title_text="Métrica"),
     )
     return fig
+
+
+def plot_oot_auc(oot_validation: dict[str, Any]) -> go.Figure:
+    """ROC-AUC por fold da validação fora da distribuição e no holdout."""
+    folds = oot_validation["folds"]
+    holdout = oot_validation["holdout"]
+    model_names = list(folds[0]["models"].keys())
+    model_colors = {"Regressão Logística": TEAL, "Random Forest": ORANGE}
+    labels = [f"Fold {fold['fold']}" for fold in folds] + ["Holdout"]
+
+    fig = go.Figure()
+    for name in model_names:
+        values = [fold["models"][name]["roc_auc"] for fold in folds]
+        values.append(holdout["models"][name]["roc_auc"])
+        fig.add_trace(
+            go.Scatter(
+                x=labels,
+                y=values,
+                mode="lines+markers",
+                name=name,
+                line=dict(color=model_colors.get(name, GRAY), width=3),
+                marker=dict(size=9),
+                hovertemplate="%{x}: %{y:.3f}<extra></extra>",
+            )
+        )
+    fig.update_layout(
+        _base_layout("ROC-AUC fora da distribuição (proxy temporal)", height=420),
+        xaxis=dict(title="Faixa crescente de tempo de histórico de crédito"),
+        yaxis=dict(title="ROC-AUC", range=[0, 1]),
+        legend=dict(title_text="Modelo"),
+    )
+    return fig
+
+
+def plot_acceptance_curve(
+    acceptance: dict[str, Any], selected_rate: float | None = None
+) -> go.Figure:
+    """Inadimplência entre aceitos por taxa de aceite, com a meta de risco."""
+    curve = acceptance["test"]["curve"]
+    target = float(acceptance["target"]["max_bad_rate"])
+    rates = [float(row["requested_acceptance_rate"]) * 100 for row in curve]
+    bad_rates = [float(row["bad_rate_accepted"]) * 100 for row in curve]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=rates,
+            y=bad_rates,
+            mode="lines",
+            name="Inadimplência entre aceitos",
+            line=dict(color=TEAL, width=3),
+            hovertemplate="Aceite %{x:.0f}%: %{y:.2f}%<extra></extra>",
+        )
+    )
+    fig.add_hline(
+        y=target * 100,
+        line_dash="dash",
+        line_color=ORANGE,
+        annotation_text=f"Meta de {target:.0%}",
+        annotation_position="top left",
+    )
+
+    maximum = acceptance["test"]["max_acceptance"]
+    if maximum.get("met"):
+        fig.add_trace(
+            go.Scatter(
+                x=[float(maximum["realized_acceptance_rate"]) * 100],
+                y=[float(maximum["bad_rate_accepted"]) * 100],
+                mode="markers",
+                name=(
+                    "Máximo aceite: "
+                    f"{float(maximum['realized_acceptance_rate']):.0%}"
+                ),
+                marker=dict(color=RED, size=12, symbol="diamond"),
+                hovertemplate=(
+                    "Aceite %{x:.1f}%: %{y:.2f}% de inadimplência<extra></extra>"
+                ),
+            )
+        )
+
+    if selected_rate is not None:
+        closest = min(
+            curve,
+            key=lambda row: abs(
+                float(row["requested_acceptance_rate"]) - float(selected_rate)
+            ),
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=[float(closest["requested_acceptance_rate"]) * 100],
+                y=[float(closest["bad_rate_accepted"]) * 100],
+                mode="markers",
+                name="Taxa selecionada",
+                marker=dict(color=TEAL_DARK, size=10),
+                hovertemplate=(
+                    "Aceite %{x:.1f}%: %{y:.2f}% de inadimplência<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_layout(
+        _base_layout("Política de aceite", height=420),
+        xaxis=dict(title="Taxa de aceite (%)", range=[50, 100]),
+        yaxis=dict(title="Inadimplência entre aceitos (%)"),
+        legend=dict(title_text=""),
+    )
+    return fig
+
+
+def plot_null_ablation(
+    ablation: dict[str, Any], metric: str = "roc_auc"
+) -> go.Figure:
+    """Compara as métricas do teste com e sem as flags de valor ausente."""
+    models = ablation["models"]
+    names = list(models.keys())
+    labels = {"roc_auc": "ROC-AUC", "average_precision": "AP", "f1": "F1",
+              "recall": "Recall", "precision": "Precisão"}
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Sem flags",
+            x=names,
+            y=[float(models[name]["test"][metric]["without_flags"]) for name in names],
+            marker=dict(color=GRAY),
+            hovertemplate="%{x}: %{y:.4f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Com flags",
+            x=names,
+            y=[float(models[name]["test"][metric]["with_flags"]) for name in names],
+            marker=dict(color=TEAL),
+            hovertemplate="%{x}: %{y:.4f}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        _base_layout(
+            f"{labels.get(metric, metric)} com e sem flags de valor ausente",
+            height=400,
+        ),
+        barmode="group",
+        xaxis=dict(title="Modelo"),
+        yaxis=dict(title=labels.get(metric, metric)),
+        legend=dict(title_text="Configuração"),
+    )
+    return fig
