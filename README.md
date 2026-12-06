@@ -36,7 +36,9 @@ desenvolvimento):
 poetry install
 ```
 
-Execute a análise (gera `artifacts/analysis_results.json` e as figuras em `figures/`):
+Execute a análise (gera `artifacts/analysis_results.json`, as figuras em `figures/`, o modelo
+`models/best_model.joblib` e o CSV intermediário local
+`data/interim/cleaned_credit_risk_dataset.csv`):
 
 ```bash
 poetry run python -m default_detector.analyze_python
@@ -67,6 +69,11 @@ O projeto inclui um aplicativo Streamlit com duas páginas:
   manualmente os dados de um novo cliente, exibe a predição (classe e probabilidade) e aplica
   a política de aceite usando o modelo salvo em `models/best_model.joblib` (treinado e salvo
   automaticamente se ausente).
+
+A decisão da política usa o limiar calculado no conjunto de teste, aplicado ao modelo salvo,
+treinado na base inteira; é uma aproximação para demonstração, não uma garantia de produção.
+Os campos `tempo de emprego` e `taxa de juros do empréstimo` podem ser marcados como
+"não informado", e o formulário valida as demais entradas antes de prever.
 
 Execute o aplicativo:
 
@@ -120,19 +127,28 @@ Essa validação é uma **proxy** e tem limitações importantes:
 
 A meta escolhida é de **até 7% de inadimplência entre os aceitos**, definida por apetite de
 risco. Aceitando os pedidos de menor probabilidade até o limiar, o maior aceite que respeita a
-meta foi de 82% no teste (6,87% de inadimplência), 81,8% em média na validação cruzada e entre
-81% e 84% nos folds fora da distribuição. A curva de aceite registra, para cada taxa, o limiar,
-a inadimplência entre aceitos, a fração de inadimplentes rejeitados e o lucro em dois cenários
-de perda (LGD de 60% e de 100% do valor emprestado).
+meta foi de 82% no teste (6,87% de inadimplência), 81,8% em média na validação cruzada, entre
+81% e 84% nos folds fora da distribuição e 84% no holdout (6,95% de inadimplência). A curva de
+aceite registra, para cada taxa, o limiar, a inadimplência entre aceitos, a fração de
+inadimplentes rejeitados e o lucro em dois cenários de perda (LGD de 60% e de 100% do valor
+emprestado).
 
-O dataset não informa a perda real nem o prazo do empréstimo. Os cenários de LGD são hipóteses
-para justificar a meta e não devem ser lidos como previsão de lucro.
+## Limitações e próximos passos
+
+- As probabilidades do modelo não são calibradas; trate o limiar da política como uma
+  aproximação para demonstração.
+- A validação fora da distribuição é uma proxy e não substitui safras reais nem mudanças
+  macroeconômicas.
+- O dataset não informa a perda real nem o prazo do empréstimo. Os cenários de LGD são
+  hipóteses para justificar a meta e não devem ser lidos como previsão de lucro.
+- Próximos passos: calibrar as probabilidades, monitorar drift de dados e de probabilidade e
+  validar a política com safras reais e com o custo de oportunidade de recusar bons clientes.
 
 ## Arquivos gerados
 
 - `artifacts/analysis_results.json`: métricas, estatísticas, verificações de qualidade, importância das variáveis, diagnósticos por subgrupo, ablação das flags, validação fora da distribuição e política de aceite.
 - `models/best_model.joblib`: pipeline treinado na base completa para inferência.
-- `data/interim/cleaned_credit_risk_dataset.csv`: CSV exportado com os nomes originais das colunas em português. A imputação usada nos modelos não é aplicada a essa exportação.
+- `data/interim/cleaned_credit_risk_dataset.csv`: CSV exportado localmente (ignorado pelo git) com os nomes originais das colunas em português. A imputação usada nos modelos não é aplicada a essa exportação.
 - `figures/01_target_distribution.png`: distribuição do alvo.
 - `figures/02_numeric_by_target.png`: variáveis numéricas por classe.
 - `figures/03_correlation.png`: correlação entre variáveis numéricas e o alvo.
@@ -146,17 +162,51 @@ para justificar a meta e não devem ser lidos como previsão de lucro.
 
 ```text
 .
+├── app.py
 ├── analyze_python.py
 ├── artifacts/
 │   └── analysis_results.json
+├── assets/
+│   └── demo.gif
 ├── data/
-│   ├── interim/
-│   │   └── cleaned_credit_risk_dataset.csv
+│   ├── interim/          # gerado localmente, ignorado pelo git
 │   └── raw/
 │       └── credit_risk_dataset.csv
 ├── default_detector/
+│   ├── analysis.py
+│   ├── analyze_python.py
+│   ├── charts.py
+│   ├── plots.py
 │   └── app/              # auxiliares das páginas Streamlit
 ├── figures/
+├── models/
+│   └── best_model.joblib
+├── notebooks/
+│   ├── 01 - business_and_data_understanding.ipynb
+│   └── 04 - evaluation.ipynb
+├── pages/
+│   ├── 01_resultados.py
+│   └── 02_inferencia.py
+├── tests/
 ├── poetry.lock
-└── pyproject.toml
+├── pyproject.toml
+└── requirements.txt
 ```
+
+## Testes
+
+Execute a suíte com:
+
+```bash
+poetry run pytest
+```
+
+Os testes cobrem as funções de análise, os gráficos, os auxiliares do app e a inferência.
+
+## Deploy (Streamlit Cloud)
+
+O aplicativo é publicado a partir do repositório GitHub e usa os artefatos versionados:
+`data/raw/credit_risk_dataset.csv`, `models/best_model.joblib`, `artifacts/analysis_results.json`
+e `requirements.txt`. O sistema de arquivos do cloud é efêmero e somente-leitura, então o app
+não treina modelos nem gera o payload em runtime. Mantenha `requirements.txt` coerente com as
+dependências de runtime do `pyproject.toml`.
