@@ -142,6 +142,107 @@ def test_inference_logic_does_not_import_streamlit():
     assert "st" not in logic.__dict__
 
 
+def _inference_frame() -> pd.DataFrame:
+    rows = []
+    for index in range(60):
+        rows.append(
+            {
+                "idade": 25 + index % 30,
+                "renda": 3000.0 + index * 10,
+                "tempo de emprego": float(index % 5) if index % 7 else np.nan,
+                "valor do empréstimo": 5000.0 + index * 10,
+                "taxa de juros do empréstimo": (
+                    10.0 + index % 10 if index % 5 else np.nan
+                ),
+                "Percentual da renda comprometido com o empréstimo": 0.2,
+                "Tempo de histórico de crédito": 1 + index % 5,
+                "tipo de propriedade da residência": (
+                    "CASA" if index % 2 else "ALUGUEL"
+                ),
+                "finalidade do empréstimo": (
+                    "PESSOAL" if index % 2 else "EDUCACAO"
+                ),
+                "classificação do empréstimo": "A" if index % 2 else "B",
+                "histórico de inadimplência no cadastro de crédito": (
+                    "N" if index % 2 else "Y"
+                ),
+                "status do empréstimo": index % 2,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _valid_values() -> dict:
+    return {
+        "idade": 35.0,
+        "renda": 4500.0,
+        "tempo de emprego": None,
+        "valor do empréstimo": 8000.0,
+        "taxa de juros do empréstimo": None,
+        "Percentual da renda comprometido com o empréstimo": 0.3,
+        "Tempo de histórico de crédito": 5.0,
+        "tipo de propriedade da residência": "CASA",
+        "finalidade do empréstimo": "PESSOAL",
+        "classificação do empréstimo": "A",
+        "histórico de inadimplência no cadastro de crédito": "N",
+    }
+
+
+def test_format_display_value():
+    from default_detector.app.inference_logic import MISSING_LABEL, format_display_value
+
+    assert format_display_value(np.nan) == MISSING_LABEL
+    assert format_display_value(None) == MISSING_LABEL
+    assert format_display_value(3.0) == 3.0
+
+
+def test_build_and_validate_record():
+    from default_detector.app.inference_logic import build_record, validate_record
+
+    record = build_record(_valid_values())
+
+    assert validate_record(record) == []
+    assert pd.isna(record.loc[0, "taxa de juros do empréstimo"])
+
+    invalid = dict(_valid_values(), idade=0.0, renda=-10.0, **{
+        "Percentual da renda comprometido com o empréstimo": 1.5,
+    })
+    problems = validate_record(build_record(invalid))
+    assert any("idade" in problem for problem in problems)
+    assert any("renda" in problem for problem in problems)
+    assert any("Percentual" in problem for problem in problems)
+
+
+def test_apply_policy():
+    from default_detector.app.inference_logic import ACCEPTED, REJECTED, apply_policy
+
+    assert apply_policy(0.2, 0.54) == ACCEPTED
+    assert apply_policy(0.7, 0.54) == REJECTED
+
+
+def test_inference_accepts_missing_interest_rate():
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+
+    from default_detector.analysis import build_preprocessor
+    from default_detector.app.inference_logic import build_record, predict_record
+
+    df = _inference_frame()
+    X = df.drop(columns=["status do empréstimo"])
+    y = df["status do empréstimo"]
+    pipeline = Pipeline(
+        [
+            ("prep", build_preprocessor()),
+            ("model", LogisticRegression(max_iter=500)),
+        ]
+    ).fit(X, y)
+
+    prediction, probability = predict_record(pipeline, build_record(_valid_values()))
+
+    assert prediction in (0, 1)
+    assert 0.0 <= probability <= 1.0
+
+
 def test_regenerate_payload_writes_json(tmp_path: Path, monkeypatch):
     import default_detector.app.results_data as rd
 
