@@ -189,3 +189,7 @@ pyrightconfig.json
 # Scripts de teste temporários
 tmp_test_*.py
 tmp_test_*.log
+
+# Dados intermediários gerados localmente (mantém apenas o diretório)
+data/interim/*
+!data/interim/.gitkeep
