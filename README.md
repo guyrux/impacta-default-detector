@@ -42,6 +42,19 @@ Execute a análise (gera `artifacts/analysis_results.json` e as figuras em `figu
 poetry run python -m default_detector.analyze_python
 ```
 
+## Notebooks
+
+Os notebooks em `notebooks/` reproduzem as fases do CRISP-ML(Q) importando o pacote
+`default_detector`, sem duplicar a lógica de análise:
+
+- `01 - business_and_data_understanding.ipynb`: análise exploratória, figuras e treino dos
+  modelos.
+- `04 - evaluation.ipynb`: avaliação dos modelos, flags de valores ausentes, validação fora da
+  distribuição e política de aceite, consumindo os artefatos gerados.
+
+Para executar o notebook de avaliação, gere os artefatos antes e abra o notebook com o kernel
+do ambiente do Poetry.
+
 ## Aplicativo Streamlit
 
 O projeto inclui um aplicativo Streamlit com duas páginas:
