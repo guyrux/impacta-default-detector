@@ -72,6 +72,10 @@ def main() -> None:
         )
         display_df = pd.DataFrame({coluna: [record[coluna]] for coluna in display_cols}).T
         display_df.columns = ["Valor"]
+        display_df["Valor"] = [
+            "Não informado" if pd.isna(value) else value
+            for value in display_df["Valor"]
+        ]
         st.dataframe(display_df, width="stretch")
 
     with col_prediction:

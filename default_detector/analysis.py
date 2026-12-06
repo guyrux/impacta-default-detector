@@ -54,7 +54,7 @@ ACCEPTANCE_TARGET = {"max_bad_rate": 0.07}
 LGD_SCENARIOS = (0.6, 1.0)
 
 
-def build_preprocessor(add_indicator: bool = False) -> ColumnTransformer:
+def build_preprocessor(add_indicator: bool = True) -> ColumnTransformer:
     """Cria o pré-processamento comum aos modelos.
 
     ``add_indicator`` liga as flags de valor ausente do imputador numérico
@@ -143,8 +143,23 @@ def summarize_quality(df: pd.DataFrame) -> dict[str, Any]:
         ),
         "status_emprestimo_nao_binario": int((~df[TARGET_COLUMN].isin([0, 1])).sum()),
     }
+    missing_target_rate: dict[str, dict[str, Any]] = {}
+    for column in NUM_COLUMNS:
+        mask = df[column].isna()
+        if not mask.any():
+            continue
+        with_missing = float(df.loc[mask, TARGET_COLUMN].mean())
+        without_missing = float(df.loc[~mask, TARGET_COLUMN].mean())
+        missing_target_rate[column] = {
+            "missing_count": int(mask.sum()),
+            "missing_pct": round(float(mask.mean() * 100), 2),
+            "target_rate_with_missing": round(with_missing, 4),
+            "target_rate_without_missing": round(without_missing, 4),
+            "difference": round(with_missing - without_missing, 4),
+        }
     return {
         "missing": missing,
+        "missing_target_rate": missing_target_rate,
         "duplicates": duplicates,
         "invalid": invalid,
     }
@@ -198,23 +213,27 @@ def summarize_descriptive(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
-    X = df.drop(columns=[TARGET_COLUMN])
-    y = df[TARGET_COLUMN].astype(int)
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
-    )
-
-    preprocessor = build_preprocessor(add_indicator=False)
-
-    models = build_estimators()
-
+def _evaluate_configuration(
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+    y_train: pd.Series,
+    y_test: pd.Series,
+    cv: StratifiedKFold,
+    *,
+    add_indicator: bool,
+) -> dict[str, Any]:
+    """Treina e avalia os modelos com ou sem as flags de valor ausente."""
     results: dict[str, Any] = {}
     fitted_models: dict[str, Pipeline] = {}
     curves: list[tuple[str, np.ndarray, np.ndarray, float]] = []
 
-    for name, estimator in models.items():
-        pipeline = Pipeline([("prep", preprocessor), ("model", estimator)])
+    for name, estimator in build_estimators().items():
+        pipeline = Pipeline(
+            [
+                ("prep", build_preprocessor(add_indicator=add_indicator)),
+                ("model", estimator),
+            ]
+        )
         pipeline.fit(X_train, y_train)
 
         pred = pipeline.predict(X_test)
@@ -236,10 +255,14 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         fpr, tpr, _ = roc_curve(y_test, prob)
         curves.append((name, fpr, tpr, float(results[name]["roc_auc"])))
 
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     cv_summary: dict[str, Any] = {}
-    for name, estimator in models.items():
-        pipeline = Pipeline([("prep", preprocessor), ("model", estimator)])
+    for name, estimator in build_estimators().items():
+        pipeline = Pipeline(
+            [
+                ("prep", build_preprocessor(add_indicator=add_indicator)),
+                ("model", estimator),
+            ]
+        )
         scores = cross_validate(
             pipeline,
             X_train,
@@ -255,6 +278,101 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
             }
             for metric in ["roc_auc", "f1", "recall", "precision"]
         }
+
+    return {
+        "results": results,
+        "fitted": fitted_models,
+        "curves": curves,
+        "cv": cv_summary,
+    }
+
+
+def _flag_columns(fitted_pipeline: Pipeline) -> list[str]:
+    imputer = (
+        fitted_pipeline.named_steps["prep"]
+        .named_transformers_["num"]
+        .named_steps["imp"]
+    )
+    indicator = getattr(imputer, "indicator_", None)
+    if indicator is None:
+        return []
+    return [NUM_COLUMNS[int(index)] for index in indicator.features_]
+
+
+def _logistic_flag_coefficients(fitted_pipeline: Pipeline) -> dict[str, float]:
+    model = fitted_pipeline.named_steps["model"]
+    if not hasattr(model, "coef_"):
+        return {}
+    feature_names = fitted_pipeline.named_steps["prep"].get_feature_names_out()
+    coefficients = model.coef_[0]
+    return {
+        str(name).replace("num__missingindicator_", ""): round(float(coef), 5)
+        for name, coef in zip(feature_names, coefficients)
+        if "missingindicator" in str(name)
+    }
+
+
+def _null_flag_ablation(
+    without_flags: dict[str, Any],
+    with_flags: dict[str, Any],
+) -> dict[str, Any]:
+    """Compara as métricas dos modelos com e sem as flags de valor ausente."""
+    best_pipeline = with_flags["fitted"][max(
+        with_flags["results"],
+        key=lambda item: with_flags["results"][item]["roc_auc"],
+    )]
+    models_payload: dict[str, Any] = {}
+    for name in with_flags["results"]:
+        test_metrics: dict[str, Any] = {}
+        for metric in ["roc_auc", "average_precision", "f1", "recall", "precision"]:
+            base = float(without_flags["results"][name][metric])
+            flagged = float(with_flags["results"][name][metric])
+            test_metrics[metric] = {
+                "without_flags": base,
+                "with_flags": flagged,
+                "delta": round(flagged - base, 4),
+            }
+        cv_metrics: dict[str, Any] = {}
+        for metric in ["roc_auc", "f1", "recall", "precision"]:
+            base = float(without_flags["cv"][name][metric]["mean"])
+            flagged = float(with_flags["cv"][name][metric]["mean"])
+            cv_metrics[metric] = {
+                "without_flags": base,
+                "with_flags": flagged,
+                "delta": round(flagged - base, 4),
+            }
+        models_payload[name] = {"test": test_metrics, "cv": cv_metrics}
+
+    payload: dict[str, Any] = {
+        "flag_columns": _flag_columns(best_pipeline),
+        "models": models_payload,
+    }
+    coefficients: dict[str, float] = {}
+    for pipeline in with_flags["fitted"].values():
+        coefficients.update(_logistic_flag_coefficients(pipeline))
+    if coefficients:
+        payload["logistic_flag_coefficients"] = coefficients
+    return payload
+
+
+def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
+    X = df.drop(columns=[TARGET_COLUMN])
+    y = df[TARGET_COLUMN].astype(int)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y
+    )
+
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    evaluation = _evaluate_configuration(
+        X_train, X_test, y_train, y_test, cv, add_indicator=True
+    )
+    without_flags = _evaluate_configuration(
+        X_train, X_test, y_train, y_test, cv, add_indicator=False
+    )
+    results = evaluation["results"]
+    fitted_models = evaluation["fitted"]
+    curves = evaluation["curves"]
+    cv_summary = evaluation["cv"]
 
     best_name = max(results, key=lambda item: results[item]["roc_auc"])
     best_model = fitted_models[best_name]
@@ -318,6 +436,7 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         "permutation_importance": importance,
         "subgroup_diagnostics": subgroup_diagnostics,
         "curves": curves,
+        "null_flag_ablation": _null_flag_ablation(without_flags, evaluation),
     }
 
 
@@ -354,6 +473,7 @@ def build_analysis_payload(
         "best_model": modeling["best_model"],
         "permutation_importance": modeling["permutation_importance"],
         "subgroup_diagnostics": modeling["subgroup_diagnostics"],
+        "null_flag_ablation": modeling["null_flag_ablation"],
         # Converte arrays NumPy das curvas ROC para listas, garantindo
         # serialização em JSON (evita TypeError: ndarray is not JSON serializable).
         "curves": [
