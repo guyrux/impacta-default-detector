@@ -24,7 +24,7 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
-from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -56,6 +56,9 @@ LGD_SCENARIOS = (0.6, 1.0)
 
 # Métricas comparadas entre o teste, a CV e a validação fora da distribuição.
 EVALUATION_METRICS = ["roc_auc", "average_precision", "f1", "recall", "precision"]
+
+# Grade fina da política de aceite (0,50 a 1,00, passo de 0,01).
+ACCEPTANCE_RATES = tuple(round(0.50 + 0.01 * step, 2) for step in range(51))
 
 
 def build_preprocessor(add_indicator: bool = True) -> ColumnTransformer:
@@ -260,34 +263,53 @@ def _evaluate_configuration(
         curves.append((name, fpr, tpr, float(results[name]["roc_auc"])))
 
     cv_summary: dict[str, Any] = {}
+    cv_probabilities: dict[str, np.ndarray] = {}
     for name, estimator in build_estimators().items():
-        pipeline = Pipeline(
-            [
-                ("prep", build_preprocessor(add_indicator=add_indicator)),
-                ("model", estimator),
-            ]
-        )
-        scores = cross_validate(
-            pipeline,
-            X_train,
-            y_train,
-            cv=cv,
-            scoring=["roc_auc", "average_precision", "f1", "recall", "precision"],
-            n_jobs=-1,
-        )
+        out_of_fold = np.zeros(len(X_train), dtype=float)
+        fold_scores: list[dict[str, float]] = []
+        for train_idx, valid_idx in cv.split(X_train, y_train):
+            pipeline = Pipeline(
+                [
+                    ("prep", build_preprocessor(add_indicator=add_indicator)),
+                    ("model", clone(estimator)),
+                ]
+            )
+            pipeline.fit(X_train.iloc[train_idx], y_train.iloc[train_idx])
+            prob = pipeline.predict_proba(X_train.iloc[valid_idx])[:, 1]
+            pred = pipeline.predict(X_train.iloc[valid_idx])
+            out_of_fold[valid_idx] = prob
+            fold_scores.append(
+                {
+                    "roc_auc": float(roc_auc_score(y_train.iloc[valid_idx], prob)),
+                    "average_precision": float(
+                        average_precision_score(y_train.iloc[valid_idx], prob)
+                    ),
+                    "f1": float(f1_score(y_train.iloc[valid_idx], pred)),
+                    "recall": float(recall_score(y_train.iloc[valid_idx], pred)),
+                    "precision": float(precision_score(y_train.iloc[valid_idx], pred)),
+                }
+            )
         cv_summary[name] = {
             metric: {
-                "mean": round(float(scores[f"test_{metric}"].mean()), 4),
-                "std": round(float(scores[f"test_{metric}"].std()), 4),
+                "mean": round(
+                    float(np.mean([fold[metric] for fold in fold_scores])), 4
+                ),
+                "std": round(float(np.std([fold[metric] for fold in fold_scores])), 4),
             }
             for metric in EVALUATION_METRICS
         }
+        cv_probabilities[name] = out_of_fold
 
     return {
         "results": results,
         "fitted": fitted_models,
         "curves": curves,
         "cv": cv_summary,
+        "cv_probabilities": cv_probabilities,
+        "test_probabilities": {
+            name: fitted_models[name].predict_proba(X_test)[:, 1]
+            for name in fitted_models
+        },
     }
 
 
@@ -357,6 +379,183 @@ def _null_flag_ablation(
     if coefficients:
         payload["logistic_flag_coefficients"] = coefficients
     return payload
+
+
+def _amounts_and_interest(
+    df: pd.DataFrame,
+    index: pd.Index,
+    fill_value: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Valores emprestados e taxa de juros (em fração) para a curva de aceite."""
+    amounts = df.loc[index, "valor do empréstimo"].to_numpy(dtype=float)
+    interest = df.loc[index, "taxa de juros do empréstimo"].to_numpy(dtype=float)
+    if np.isnan(interest).any():
+        replacement = 0.0 if np.isnan(fill_value) else float(fill_value)
+        interest = np.where(np.isnan(interest), replacement, interest)
+    return amounts, interest / 100.0
+
+
+def acceptance_curve(
+    y_true: pd.Series | np.ndarray,
+    probabilities: np.ndarray,
+    amounts: np.ndarray | None = None,
+    interest_rates: np.ndarray | None = None,
+    rates: tuple[float, ...] = ACCEPTANCE_RATES,
+    lgd_scenarios: tuple[float, ...] = LGD_SCENARIOS,
+) -> list[dict[str, Any]]:
+    """Curva de aceite por taxa de aprovação.
+
+    Aceita os pedidos de menor probabilidade de inadimplência até atingir a
+    taxa pedida. O limiar é a maior probabilidade entre os aceitos; empates no
+    limiar são incluídos, por isso a taxa realizada pode diferir da pedida.
+    ``interest_rates`` deve vir em fração (ex.: 0,11 para 11%).
+    """
+    y = np.asarray(y_true, dtype=int)
+    probs = np.asarray(probabilities, dtype=float)
+    if len(y) != len(probs):
+        raise ValueError("y_true e probabilities devem ter o mesmo tamanho")
+    if len(y) == 0:
+        raise ValueError("Base vazia para a curva de aceite")
+
+    if amounts is not None:
+        amounts = np.asarray(amounts, dtype=float)
+    if interest_rates is not None:
+        interest_rates = np.asarray(interest_rates, dtype=float)
+
+    order = np.argsort(probs, kind="stable")
+    positive_total = int(y.sum())
+    curve: list[dict[str, Any]] = []
+    for rate in rates:
+        accepted_count = min(len(y), max(1, int(round(rate * len(y)))))
+        threshold = float(probs[order[accepted_count - 1]])
+        accepted_mask = probs <= threshold
+        accepted = y[accepted_mask]
+        rejected = y[~accepted_mask]
+        bad_rate = float(accepted.mean()) if accepted.size else 0.0
+        rejected_bad_recall = (
+            float(rejected.sum() / positive_total) if positive_total else 0.0
+        )
+        row: dict[str, Any] = {
+            "requested_acceptance_rate": float(rate),
+            "realized_acceptance_rate": round(float(accepted_mask.mean()), 4),
+            "threshold": round(threshold, 6),
+            "accepted_count": int(accepted_mask.sum()),
+            "bad_rate_accepted": round(bad_rate, 4),
+            "rejected_bad_recall": round(rejected_bad_recall, 4),
+        }
+        if amounts is not None and interest_rates is not None:
+            good = accepted_mask & (y == 0)
+            bad = accepted_mask & (y == 1)
+            gain = float((amounts[good] * interest_rates[good]).sum())
+            loss = float(amounts[bad].sum())
+            row["profit"] = {
+                str(lgd): round(gain - float(lgd) * loss, 2)
+                for lgd in lgd_scenarios
+            }
+        curve.append(row)
+    return curve
+
+
+def max_acceptance_for_target(
+    curve: list[dict[str, Any]],
+    max_bad_rate: float = ACCEPTANCE_TARGET["max_bad_rate"],
+) -> dict[str, Any]:
+    """Maior taxa de aceite que respeita a inadimplência máxima entre aceitos."""
+    feasible = [
+        row for row in curve if row["bad_rate_accepted"] <= float(max_bad_rate)
+    ]
+    if not feasible:
+        return {
+            "target_max_bad_rate": float(max_bad_rate),
+            "met": False,
+            "acceptance_rate": 0.0,
+            "realized_acceptance_rate": 0.0,
+            "threshold": None,
+            "bad_rate_accepted": None,
+            "rejected_bad_recall": None,
+        }
+    best = max(feasible, key=lambda row: row["realized_acceptance_rate"])
+    return {
+        "target_max_bad_rate": float(max_bad_rate),
+        "met": True,
+        "acceptance_rate": best["requested_acceptance_rate"],
+        "realized_acceptance_rate": best["realized_acceptance_rate"],
+        "threshold": best["threshold"],
+        "bad_rate_accepted": best["bad_rate_accepted"],
+        "rejected_bad_recall": best["rejected_bad_recall"],
+    }
+
+
+def _acceptance_for_index(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    df: pd.DataFrame,
+    index: pd.Index,
+    fill_value: float,
+) -> dict[str, Any]:
+    amounts, interest = _amounts_and_interest(df, index, fill_value)
+    curve = acceptance_curve(y_true, probabilities, amounts, interest)
+    return max_acceptance_for_target(curve)
+
+
+def _build_acceptance_report(
+    df: pd.DataFrame,
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+    y_train: pd.Series,
+    y_test: pd.Series,
+    evaluation: dict[str, Any],
+    cv: StratifiedKFold,
+    best_name: str,
+) -> dict[str, Any]:
+    fill_value = float(
+        df.loc[X_train.index, "taxa de juros do empréstimo"].median()
+    )
+    test_curve = acceptance_curve(
+        y_test.to_numpy(),
+        evaluation["test_probabilities"][best_name],
+        *_amounts_and_interest(df, X_test.index, fill_value),
+    )
+
+    cv_report: dict[str, Any] = {}
+    for name, probabilities in evaluation["cv_probabilities"].items():
+        folds: list[dict[str, Any]] = []
+        for fold_number, (_, valid_idx) in enumerate(
+            cv.split(X_train, y_train), start=1
+        ):
+            row = _acceptance_for_index(
+                y_train.iloc[valid_idx].to_numpy(),
+                probabilities[valid_idx],
+                df,
+                X_train.index[valid_idx],
+                fill_value,
+            )
+            row["fold"] = fold_number
+            folds.append(row)
+        realized = [
+            row["realized_acceptance_rate"] for row in folds if row["met"]
+        ]
+        cv_report[name] = {
+            "folds": folds,
+            "mean_acceptance_rate": (
+                round(float(np.mean(realized)), 4) if realized else 0.0
+            ),
+            "std_acceptance_rate": (
+                round(float(np.std(realized)), 4) if realized else 0.0
+            ),
+            "target_met_all_folds": all(row["met"] for row in folds),
+        }
+
+    return {
+        "target": ACCEPTANCE_TARGET,
+        "lgd_scenarios": list(LGD_SCENARIOS),
+        "test": {
+            "model": best_name,
+            "curve": test_curve,
+            "max_acceptance": max_acceptance_for_target(test_curve),
+        },
+        "cv": cv_report,
+    }
 
 
 def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
@@ -441,6 +640,9 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         "subgroup_diagnostics": subgroup_diagnostics,
         "curves": curves,
         "null_flag_ablation": _null_flag_ablation(without_flags, evaluation),
+        "acceptance": _build_acceptance_report(
+            df, X_train, X_test, y_train, y_test, evaluation, cv, best_name
+        ),
     }
 
 
@@ -504,12 +706,13 @@ def _score_models(
     train_mask: np.ndarray,
     test_mask: np.ndarray,
     estimators: dict[str, Any],
-) -> dict[str, Any]:
-    """Treina cada modelo em um corte e devolve as métricas no teste do corte."""
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Treina cada modelo no corte e devolve métricas e probabilidades no teste."""
     X_train, X_test = X.loc[train_mask], X.loc[test_mask]
     y_train, y_test = y.loc[train_mask], y.loc[test_mask]
 
     model_metrics: dict[str, Any] = {}
+    model_probabilities: dict[str, np.ndarray] = {}
     for name, estimator in estimators.items():
         pipeline = Pipeline(
             [
@@ -531,7 +734,8 @@ def _score_models(
                 float(precision_score(y_test, pred, zero_division=0)), 4
             ),
         }
-    return model_metrics
+        model_probabilities[name] = prob
+    return model_metrics, model_probabilities
 
 
 def distribution_shift_validation(
@@ -541,6 +745,7 @@ def distribution_shift_validation(
     estimators: dict[str, Any] | None = None,
     min_train_fraction: float = 1 / 3,
     holdout_fraction: float = 0.8,
+    policy_model: str | None = None,
 ) -> dict[str, Any]:
     """Validação fora da distribuição usando uma proxy temporal.
 
@@ -561,6 +766,7 @@ def distribution_shift_validation(
 
     boundaries = _value_boundaries(counts, n_splits, min_train_fraction)
     model_factories = estimators if estimators is not None else build_estimators()
+    fill_value = float(X["taxa de juros do empréstimo"].median())
 
     folds: list[dict[str, Any]] = []
     for fold_index in range(n_splits):
@@ -568,20 +774,28 @@ def distribution_shift_validation(
         test_values = values[boundaries[fold_index] : boundaries[fold_index + 1]]
         train_mask = df[order_col].isin(train_values).to_numpy()
         test_mask = df[order_col].isin(test_values).to_numpy()
-        folds.append(
-            {
-                "fold": fold_index + 1,
-                "train_min": float(train_values.min()),
-                "train_max": float(train_values.max()),
-                "test_min": float(test_values.min()),
-                "test_max": float(test_values.max()),
-                "train_rows": int(train_mask.sum()),
-                "test_rows": int(test_mask.sum()),
-                "models": _score_models(
-                    X, y, train_mask, test_mask, model_factories
-                ),
-            }
+        metrics, probabilities = _score_models(
+            X, y, train_mask, test_mask, model_factories
         )
+        fold_payload: dict[str, Any] = {
+            "fold": fold_index + 1,
+            "train_min": float(train_values.min()),
+            "train_max": float(train_values.max()),
+            "test_min": float(test_values.min()),
+            "test_max": float(test_values.max()),
+            "train_rows": int(train_mask.sum()),
+            "test_rows": int(test_mask.sum()),
+            "models": metrics,
+        }
+        if policy_model is not None:
+            fold_payload["acceptance"] = _acceptance_for_index(
+                y.loc[test_mask].to_numpy(),
+                probabilities[policy_model],
+                df,
+                X.index[test_mask],
+                fill_value,
+            )
+        folds.append(fold_payload)
 
     summary = {
         name: {
@@ -603,7 +817,10 @@ def distribution_shift_validation(
     holdout_test_values = values[holdout_index:]
     holdout_train_mask = df[order_col].isin(holdout_train_values).to_numpy()
     holdout_test_mask = df[order_col].isin(holdout_test_values).to_numpy()
-    holdout = {
+    holdout_metrics, holdout_probabilities = _score_models(
+        X, y, holdout_train_mask, holdout_test_mask, model_factories
+    )
+    holdout: dict[str, Any] = {
         "train_min": float(holdout_train_values.min()),
         "train_max": float(holdout_train_values.max()),
         "test_min": float(holdout_test_values.min()),
@@ -614,12 +831,18 @@ def distribution_shift_validation(
             float(holdout_train_mask.mean()),
             4,
         ),
-        "models": _score_models(
-            X, y, holdout_train_mask, holdout_test_mask, model_factories
-        ),
+        "models": holdout_metrics,
     }
+    if policy_model is not None:
+        holdout["acceptance"] = _acceptance_for_index(
+            y.loc[holdout_test_mask].to_numpy(),
+            holdout_probabilities[policy_model],
+            df,
+            X.index[holdout_test_mask],
+            fill_value,
+        )
 
-    return {
+    payload: dict[str, Any] = {
         "order_column": order_col,
         "n_splits": n_splits,
         "strategy": "expanding_window_by_value",
@@ -628,6 +851,20 @@ def distribution_shift_validation(
         "summary": summary,
         "holdout": holdout,
     }
+    if policy_model is not None:
+        payload["acceptance"] = {
+            "model": policy_model,
+            "target": ACCEPTANCE_TARGET,
+            "folds": [
+                {**fold["acceptance"], "fold": fold["fold"]} for fold in folds
+            ],
+            "holdout": holdout["acceptance"],
+            "target_met_all_folds": all(
+                fold["acceptance"]["met"] for fold in folds
+            ),
+            "target_met_holdout": bool(holdout["acceptance"]["met"]),
+        }
+    return payload
 
 
 def build_analysis_payload(
@@ -638,7 +875,9 @@ def build_analysis_payload(
     quality = summarize_quality(source_df)
     descriptive = summarize_descriptive(source_df)
     modeling = train_and_evaluate_models(source_df)
-    oot = distribution_shift_validation(source_df)
+    oot = distribution_shift_validation(
+        source_df, policy_model=modeling["best_model"]
+    )
     oot["comparison"] = {
         name: {
             metric: {
@@ -649,6 +888,8 @@ def build_analysis_payload(
         }
         for name in modeling["cv_summary"]
     }
+    acceptance = modeling["acceptance"]
+    acceptance["oot"] = oot["acceptance"]
 
     payload = {
         "dataset": {
@@ -676,6 +917,7 @@ def build_analysis_payload(
         "subgroup_diagnostics": modeling["subgroup_diagnostics"],
         "null_flag_ablation": modeling["null_flag_ablation"],
         "oot_validation": oot,
+        "acceptance": acceptance,
         # Converte arrays NumPy das curvas ROC para listas, garantindo
         # serialização em JSON (evita TypeError: ndarray is not JSON serializable).
         "curves": [
