@@ -42,11 +42,19 @@ def load_data_with_id(root: Path) -> pd.DataFrame:
     return ensure_id_column(df)
 
 
-def predict_record(pipeline: Any, record: pd.DataFrame) -> tuple[int, float]:
-    """Retorna (classe prevista, probabilidade da classe positiva)."""
+def predict_record(
+    pipeline: Any,
+    record: pd.DataFrame,
+    threshold: float,
+) -> tuple[int, float]:
+    """Retorna (classe prevista, probabilidade) usando o limiar informado.
+
+    A classe 1 (inadimplente) é atribuída quando a probabilidade supera o
+    limiar; é o complemento de ``apply_policy`` (aceita se ``prob <= limiar``).
+    """
     features = record.drop(columns=["id"], errors="ignore")
-    prediction = int(pipeline.predict(features)[0])
     probability = float(pipeline.predict_proba(features)[:, 1][0])
+    prediction = int(probability > float(threshold))
     return prediction, probability
 
 
@@ -88,5 +96,5 @@ def validate_record(record: pd.DataFrame) -> list[str]:
 
 
 def apply_policy(probability: float, threshold: float) -> str:
-    """Aceita o pedido quando a probabilidade fica abaixo do limiar de corte."""
+    """Aceita o pedido quando a probabilidade não supera o limiar de corte."""
     return ACCEPTED if float(probability) <= float(threshold) else REJECTED

@@ -229,7 +229,11 @@ def _evaluate_configuration(
     *,
     add_indicator: bool,
 ) -> dict[str, Any]:
-    """Treina e avalia os modelos com ou sem as flags de valor ausente."""
+    """Treina e avalia os modelos com ou sem as flags de valor ausente.
+
+    As métricas dependentes de limiar usam a política de aceite (até 7% de
+    inadimplência entre os aceitos), calculada no próprio conjunto avaliado.
+    """
     results: dict[str, Any] = {}
     fitted_models: dict[str, Pipeline] = {}
     curves: list[tuple[str, np.ndarray, np.ndarray, float]] = []
@@ -243,9 +247,15 @@ def _evaluate_configuration(
         )
         pipeline.fit(X_train, y_train)
 
-        pred = pipeline.predict(X_test)
         prob = pipeline.predict_proba(X_test)[:, 1]
+        threshold = policy_threshold(y_test, prob)
+        pred = (
+            (prob > threshold).astype(int)
+            if threshold is not None
+            else pipeline.predict(X_test)
+        )
         results[name] = {
+            "threshold": threshold,
             "accuracy": round(float(accuracy_score(y_test, pred)), 4),
             "precision": round(float(precision_score(y_test, pred)), 4),
             "recall": round(float(recall_score(y_test, pred)), 4),
@@ -276,10 +286,16 @@ def _evaluate_configuration(
             )
             pipeline.fit(X_train.iloc[train_idx], y_train.iloc[train_idx])
             prob = pipeline.predict_proba(X_train.iloc[valid_idx])[:, 1]
-            pred = pipeline.predict(X_train.iloc[valid_idx])
+            threshold = policy_threshold(y_train.iloc[valid_idx], prob)
+            pred = (
+                (prob > threshold).astype(int)
+                if threshold is not None
+                else pipeline.predict(X_train.iloc[valid_idx])
+            )
             out_of_fold[valid_idx] = prob
             fold_scores.append(
                 {
+                    "threshold": threshold,
                     "roc_auc": float(roc_auc_score(y_train.iloc[valid_idx], prob)),
                     "average_precision": float(
                         average_precision_score(y_train.iloc[valid_idx], prob)
@@ -297,6 +313,21 @@ def _evaluate_configuration(
                 "std": round(float(np.std([fold[metric] for fold in fold_scores])), 4),
             }
             for metric in EVALUATION_METRICS
+        }
+        valid_thresholds = [
+            fold["threshold"] for fold in fold_scores if fold["threshold"] is not None
+        ]
+        cv_summary[name]["threshold"] = {
+            "mean": (
+                round(float(np.mean(valid_thresholds)), 4)
+                if valid_thresholds
+                else None
+            ),
+            "std": (
+                round(float(np.std(valid_thresholds)), 4)
+                if valid_thresholds
+                else None
+            ),
         }
         cv_probabilities[name] = out_of_fold
 
@@ -486,6 +517,22 @@ def max_acceptance_for_target(
     }
 
 
+def policy_threshold(
+    y_true: pd.Series | np.ndarray,
+    probabilities: np.ndarray,
+    max_bad_rate: float = ACCEPTANCE_TARGET["max_bad_rate"],
+    rates: tuple[float, ...] = ACCEPTANCE_RATES,
+) -> float | None:
+    """Limiar da política de aceite para a meta de inadimplência.
+
+    Reaproveita a curva de aceite e devolve o limiar (já arredondado) do maior
+    aceite que respeita ``max_bad_rate``. Retorna ``None`` quando nem a menor
+    taxa da grade respeita a meta.
+    """
+    curve = acceptance_curve(y_true, probabilities, rates=rates)
+    return max_acceptance_for_target(curve, max_bad_rate)["threshold"]
+
+
 def _acceptance_for_index(
     y_true: np.ndarray,
     probabilities: np.ndarray,
@@ -604,6 +651,7 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         reverse=True,
     )
 
+    policy_cut = results[best_name]["threshold"]
     subgroup_diagnostics: dict[str, list[dict[str, Any]]] = {}
     for column in [
         "histórico de inadimplência no cadastro de crédito",
@@ -613,7 +661,12 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         for level, group in df.loc[X_test.index].assign(_y=y_test).groupby(column):
             idx = group.index
-            pred = best_model.predict(X.loc[idx])
+            prob = best_model.predict_proba(X.loc[idx])[:, 1]
+            pred = (
+                (prob > policy_cut).astype(int)
+                if policy_cut is not None
+                else best_model.predict(X.loc[idx])
+            )
             actual = y.loc[idx]
             rows.append(
                 {
@@ -707,7 +760,11 @@ def _score_models(
     test_mask: np.ndarray,
     estimators: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """Treina cada modelo no corte e devolve métricas e probabilidades no teste."""
+    """Treina cada modelo no corte e devolve métricas e probabilidades no teste.
+
+    As métricas dependentes de limiar usam a política de aceite calculada no
+    próprio conjunto de teste do corte.
+    """
     X_train, X_test = X.loc[train_mask], X.loc[test_mask]
     y_train, y_test = y.loc[train_mask], y.loc[test_mask]
 
@@ -721,9 +778,15 @@ def _score_models(
             ]
         )
         pipeline.fit(X_train, y_train)
-        pred = pipeline.predict(X_test)
         prob = pipeline.predict_proba(X_test)[:, 1]
+        threshold = policy_threshold(y_test, prob)
+        pred = (
+            (prob > threshold).astype(int)
+            if threshold is not None
+            else pipeline.predict(X_test)
+        )
         model_metrics[name] = {
+            "threshold": threshold,
             "roc_auc": round(float(roc_auc_score(y_test, prob)), 4),
             "average_precision": round(
                 float(average_precision_score(y_test, prob)), 4

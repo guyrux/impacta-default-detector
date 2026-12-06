@@ -127,6 +127,35 @@ def test_max_acceptance_respects_target():
     assert curve[position + 1]["bad_rate_accepted"] > 0.07
 
 
+def test_policy_threshold_matches_acceptance_policy():
+    from default_detector.analysis import (
+        acceptance_curve,
+        max_acceptance_for_target,
+        policy_threshold,
+    )
+
+    probabilities = np.linspace(0.0, 1.0, 1000, endpoint=False)
+    y_true = (probabilities > 0.7).astype(int)
+
+    threshold = policy_threshold(y_true, probabilities)
+    expected = max_acceptance_for_target(
+        acceptance_curve(y_true, probabilities), max_bad_rate=0.07
+    )
+
+    assert threshold == expected["threshold"]
+    accepted = probabilities <= threshold
+    assert y_true[accepted].mean() <= 0.07
+
+
+def test_policy_threshold_none_when_target_unreachable():
+    from default_detector.analysis import policy_threshold
+
+    probabilities = np.linspace(0.0, 1.0, 100, endpoint=False)
+    y_true = np.ones_like(probabilities, dtype=int)
+
+    assert policy_threshold(y_true, probabilities) is None
+
+
 def test_summarize_quality_reports_missing_target_rate():
     from default_detector.analysis import summarize_quality
 
@@ -157,6 +186,8 @@ def test_build_analysis_payload_contains_new_sections(monkeypatch):
     assert "acceptance" in payload
     assert payload["acceptance"]["test"]["curve"]
     assert payload["oot_validation"]["folds"]
+    assert "threshold" in payload["models_test"]["Regressão Logística"]
+    assert "threshold" in payload["models_cv"]["Regressão Logística"]
 
 
 def test_plot_target_distribution_uses_percentage_labels(monkeypatch):

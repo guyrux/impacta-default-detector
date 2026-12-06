@@ -70,8 +70,9 @@ O projeto inclui um aplicativo Streamlit com duas páginas:
   a política de aceite usando o modelo salvo em `models/best_model.joblib` (treinado e salvo
   automaticamente se ausente).
 
-A decisão da política usa o limiar calculado no conjunto de teste, aplicado ao modelo salvo,
-treinado na base inteira; é uma aproximação para demonstração, não uma garantia de produção.
+A classificação e a decisão da política usam o limiar calculado no conjunto de teste,
+aplicado ao modelo salvo, treinado na base inteira; é uma aproximação para demonstração,
+não uma garantia de produção.
 Os campos `tempo de emprego` e `taxa de juros do empréstimo` podem ser marcados como
 "não informado", e o formulário valida as demais entradas antes de prever.
 
@@ -88,7 +89,9 @@ poetry run streamlit run app.py
 - Relações entre o alvo e variáveis categóricas, além de correlações numéricas.
 - Pré-processamento em pipelines: imputação e padronização das variáveis numéricas; imputação e codificação one-hot das categóricas.
 - Comparação entre Regressão Logística e Random Forest, com divisão estratificada de treino e teste (80/20) e validação cruzada estratificada de cinco folds no conjunto de treino.
-- Avaliação por acurácia, precisão, recall, F1, ROC-AUC e average precision; inclui matriz de confusão e relatório de classificação.
+- Avaliação por acurácia, precisão, recall, F1, ROC-AUC e average precision; as métricas
+  dependentes de limiar usam o limiar da política de 7% de cada modelo; inclui matriz de
+  confusão e relatório de classificação.
 - Importância por permutação do modelo com maior ROC-AUC no conjunto de teste e diagnósticos de subgrupos.
 - Flags de valor ausente para `tempo de emprego` e `taxa de juros do empréstimo`, criadas dentro do pipeline, com ablação comparando os modelos com e sem as flags.
 - Validação fora da distribuição por faixas crescentes de `Tempo de histórico de crédito`, com cinco folds expansivos e um holdout único.
@@ -133,10 +136,18 @@ aceite registra, para cada taxa, o limiar, a inadimplência entre aceitos, a fra
 inadimplentes rejeitados e o lucro em dois cenários de perda (LGD de 60% e de 100% do valor
 emprestado).
 
+As métricas de classificação dependentes de limiar (acurácia, precisão, recall, F1, matriz de
+confusão e diagnósticos de subgrupo) usam esse mesmo corte: no teste, a Random Forest atinge
+0,926 de acurácia, 0,899 de precisão, 0,742 de recall e 0,813 de F1 no limiar de 0,542.
+ROC-AUC e average precision não dependem de limiar e permanecem 0,932 e 0,883.
+
 ## Limitações e próximos passos
 
 - As probabilidades do modelo não são calibradas; trate o limiar da política como uma
   aproximação para demonstração.
+- O limiar foi escolhido no conjunto de teste; as métricas de classificação nesse mesmo
+  conjunto ficam otimistas. Na validação cruzada e fora da distribuição, o limiar é
+  recalculado dentro de cada fold.
 - A validação fora da distribuição é uma proxy e não substitui safras reais nem mudanças
   macroeconômicas.
 - O dataset não informa a perda real nem o prazo do empréstimo. Os cenários de LGD são

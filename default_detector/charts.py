@@ -134,7 +134,7 @@ def plot_metrics_radar(models_test: dict[str, Any], best_model: str) -> go.Figur
             )
         )
     fig.update_layout(
-        _base_layout("Métricas no conjunto de teste", height=420),
+        _base_layout("Métricas no conjunto de teste (limiar da política)", height=420),
         polar=dict(
             radialaxis=dict(range=[0, 1], showgrid=True, gridcolor="#e5e7eb"),
             angularaxis=dict(direction="clockwise"),
@@ -165,7 +165,7 @@ def plot_cv_summary(models_cv: dict[str, Any]) -> go.Figure:
             )
         )
     fig.update_layout(
-        _base_layout("Validação cruzada (média ± desvio)", height=420),
+        _base_layout("Validação cruzada (média ± desvio; limiar por fold)", height=420),
         barmode="group",
         xaxis=dict(title="Métrica"),
         yaxis=dict(title="Valor", range=[0, 1]),

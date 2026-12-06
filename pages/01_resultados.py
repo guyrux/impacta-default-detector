@@ -123,13 +123,13 @@ def main() -> None:
     col_radar, col_cv = st.columns([1, 1.2])
     with col_radar:
         st.markdown("<div class='info-card'>", unsafe_allow_html=True)
-        st.markdown("M&eacute;tricas no conjunto de teste")
+        st.markdown("M&eacute;tricas no conjunto de teste (limiar da pol&iacute;tica)")
         fig = plot_metrics_radar(payload["models_test"], payload["best_model"])
         st.plotly_chart(fig, width="stretch")
         st.markdown("</div>", unsafe_allow_html=True)
     with col_cv:
         st.markdown("<div class='info-card'>", unsafe_allow_html=True)
-        st.markdown("Valida&ccedil;&atilde;o cruzada (m&eacute;dia &plusmn; desvio)")
+        st.markdown("Valida&ccedil;&atilde;o cruzada (m&eacute;dia &plusmn; desvio; limiar por fold)")
         fig = plot_cv_summary(payload["models_cv"])
         st.plotly_chart(fig, width="stretch")
         st.markdown("</div>", unsafe_allow_html=True)
@@ -158,6 +158,17 @@ def main() -> None:
             f"<td style='padding:8px 6px; {cls_rf}'>{v_rf}</td>"
             f"</tr>"
         )
+    threshold_lr = models_test["Regressão Logística"].get("threshold")
+    threshold_rf = models_test["Random Forest"].get("threshold")
+    threshold_lr_text = f"{threshold_lr:.3f}" if threshold_lr is not None else "&mdash;"
+    threshold_rf_text = f"{threshold_rf:.3f}" if threshold_rf is not None else "&mdash;"
+    rows_html += (
+        f"<tr>"
+        f"<td style='padding:8px 6px; color:var(--text-muted); font-size:0.88rem;'>Limiar da pol&iacute;tica</td>"
+        f"<td style='padding:8px 6px; {cls_lr}'>{threshold_lr_text}</td>"
+        f"<td style='padding:8px 6px; {cls_rf}'>{threshold_rf_text}</td>"
+        f"</tr>"
+    )
     st.markdown(
         f"""
         <div class="info-card">
@@ -183,10 +194,15 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    st.caption(
+        "Métricas dependentes de limiar calculadas no limiar da política de 7% "
+        "de cada modelo; ROC-AUC e AP não dependem de limiar."
+    )
+
     # Matriz de confusão (melhor modelo)
     cm = models_test[best_model]["confusion_matrix"]
     st.markdown("<div class='info-card'>", unsafe_allow_html=True)
-    st.markdown("Matriz de confus&atilde;o")
+    st.markdown("Matriz de confus&atilde;o no limiar da pol&iacute;tica")
     tn, fp, fn, tp = cm[0][0], cm[0][1], cm[1][0], cm[1][1]
     st.markdown(
         f"""
@@ -469,7 +485,7 @@ def main() -> None:
         fig = plot_subgroup_diagnostics(payload["subgroup_diagnostics"])
         st.plotly_chart(fig, width="stretch")
         st.markdown("</div>", unsafe_allow_html=True)
-    st.caption("Recall desigual entre grupos indica onde o modelo deixa passar mais inadimplentes.")
+    st.caption("Recall no limiar da política; desigualdade entre grupos indica onde o modelo deixa passar mais inadimplentes.")
 
     st.divider()
 

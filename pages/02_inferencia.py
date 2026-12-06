@@ -72,6 +72,22 @@ def main() -> None:
     model_file_mtime = MODEL_PATH.stat().st_mtime
     st.caption(f"Modelo carregado de: `{MODEL_PATH}`")
 
+    payload = ensure_payload(ROOT, JSON_PATH)
+    maximum = (
+        payload.get("acceptance", {})
+        .get("test", {})
+        .get("max_acceptance", {})
+    )
+    threshold = maximum.get("threshold")
+    if threshold is None:
+        st.warning(
+            "Regenere a análise para calcular o limiar da política de aceite. "
+            "A classificação e a decisão usam 0,5 como fallback."
+        )
+        policy_cut = 0.5
+    else:
+        policy_cut = float(threshold)
+
     col_registry, col_prediction = st.columns(2)
     with col_registry:
         st.markdown("**Valores do registro selecionado**")
@@ -79,6 +95,7 @@ def main() -> None:
         prediction, probability = predict_record(
             pipeline,
             pd.DataFrame([record])[display_cols],
+            policy_cut,
         )
         display_df = pd.DataFrame({coluna: [record[coluna]] for coluna in display_cols}).T
         display_df.columns = ["Valor"]
@@ -118,6 +135,15 @@ def main() -> None:
 
     actual = record[TARGET_COLUMN]
     st.info(f"Valor real de `{TARGET_COLUMN}` na base: **{int(actual)}**")
+    if threshold is None:
+        st.caption(
+            "Classe prevista no limiar padrão de 0,5 (política indisponível)."
+        )
+    else:
+        st.caption(
+            f"Classe prevista no limiar da política ({policy_cut:.3f}); "
+            "a decisão de aceite usa o mesmo corte."
+        )
 
     st.divider()
 
@@ -165,21 +191,14 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    payload = ensure_payload(ROOT, JSON_PATH)
-    maximum = (
-        payload.get("acceptance", {})
-        .get("test", {})
-        .get("max_acceptance", {})
-    )
-    threshold = maximum.get("threshold")
     if threshold is None:
-        st.warning(
-            "Regenere a análise para calcular o limiar da política de aceite."
+        st.info(
+            "O formulário de novo cliente fica disponível após regenerar a análise."
         )
     else:
         st.caption(
-            "A decisão usa o limiar "
-            f"{float(threshold):.3f} da política de aceite "
+            "A classificação e a decisão usam o limiar "
+            f"{policy_cut:.3f} da política de aceite "
             "(até 7% de inadimplência entre os aceitos). O limiar foi calculado "
             "no teste; o modelo salvo é treinado na base inteira, então a "
             "decisão é uma aproximação."
@@ -194,9 +213,9 @@ def main() -> None:
                 )
             else:
                 new_prediction, new_probability = predict_record(
-                    pipeline, new_record
+                    pipeline, new_record, policy_cut
                 )
-                decision = apply_policy(new_probability, float(threshold))
+                decision = apply_policy(new_probability, policy_cut)
                 col_prob, col_class, col_decision = st.columns(3)
                 with col_prob:
                     st.metric(
@@ -209,7 +228,7 @@ def main() -> None:
                     st.metric("Decisão da política", decision)
                 if decision == ACCEPTED:
                     st.success(
-                        "Pedido aceito: probabilidade abaixo do limiar da "
+                        "Pedido aceito: probabilidade até o limiar da "
                         "política de 7% de inadimplência."
                     )
                 else:

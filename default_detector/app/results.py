@@ -54,6 +54,7 @@ def kpi_grid(payload: dict) -> None:
     best_roc = models_test[best_model]["roc_auc"] if best_model in models_test else 0.0
     best_recall = models_test[best_model]["recall"] if best_model in models_test else 0.0
     test_rows = split["test_rows"]
+    test_rows_text = f"{test_rows:,}".replace(",", ".")
 
     cards = [
         {
@@ -74,7 +75,7 @@ def kpi_grid(payload: dict) -> None:
         {
             "label": "RECALL NO TESTE",
             "value": f"{best_recall * 100:.1f}%",
-            "sub": f"{test_rows:,} linhas de teste".replace(",", "."),
+            "sub": f"no limiar da política &middot; {test_rows_text} linhas de teste",
         },
     ]
 

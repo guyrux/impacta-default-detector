@@ -54,8 +54,8 @@ reprodutibilidade, métricas documentadas) em cada etapa.
   `TARGET_COLUMN`) e para as regras de avaliação (`ACCEPTANCE_TARGET`, `ACCEPTANCE_RATES`,
   `LGD_SCENARIOS`, `EVALUATION_METRICS`). `build_preprocessor()` e `build_estimators()`
   concentram o pré-processamento e os modelos; `distribution_shift_validation()`,
-  `acceptance_curve()` e `max_acceptance_for_target()` produzem as seções correspondentes do
-  payload.
+  `acceptance_curve()`, `max_acceptance_for_target()` e `policy_threshold()` produzem as
+  seções correspondentes do payload.
 - `default_detector/plots.py`: gráficos matplotlib para figuras e notebooks (paleta seaborn
   `rocket`, tema `whitegrid`).
 - `default_detector/charts.py`: gráficos Plotly usados pelo aplicativo Streamlit. Quando um
@@ -115,6 +115,9 @@ reprodutibilidade, métricas documentadas) em cada etapa.
   validação temporal real; não altere os cortes sem motivo explícito.
 - A meta de inadimplência entre aceitos (7%) é definida apenas em `ACCEPTANCE_TARGET`. Ao
   alterá-la, atualize os textos de interface, o notebook e o README que citam o percentual.
+- As métricas dependentes de limiar (acurácia, precisão, recall, F1, matriz de confusão e
+  diagnósticos de subgrupo) usam o limiar da política (`policy_threshold`), não 0,5. A classe
+  1 é `prob > limiar`; `apply_policy` aceita `prob <= limiar`. Mantenha os dois coerentes.
 - DataFrames exibidos no Streamlit devem ter colunas de tipo único (converta para `str` quando
   misturarem número e texto) para continuar compatível com o Arrow.
 - Métricas no JSON são arredondadas (4 casas; importância por permutação com 5) e convertidas

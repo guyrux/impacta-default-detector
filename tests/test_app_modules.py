@@ -18,17 +18,14 @@ def test_predict_record_with_fake_pipeline():
         def __init__(self) -> None:
             self.last_features = None
 
-        def predict(self, features):
-            self.last_features = features
-            return [1]
-
         def predict_proba(self, features):
+            self.last_features = features
             return np.array([[0.25, 0.75]])
 
     pipeline = FakePipeline()
     record = pd.DataFrame({"id": [7], "a": [1.0], "b": ["x"]})
 
-    prediction, probability = predict_record(pipeline, record)
+    prediction, probability = predict_record(pipeline, record, 0.54)
 
     assert prediction == 1
     assert probability == pytest.approx(0.75)
@@ -38,9 +35,16 @@ def test_predict_record_with_fake_pipeline():
     assert "id" not in pipeline.last_features.columns
     assert list(pipeline.last_features.columns) == ["a", "b"]
 
+    # Probabilidade abaixo do limiar: classe 0; no limiar: classe 0
+    # (apply_policy aceita).
+    prediction_high, _ = predict_record(pipeline, record, 0.80)
+    assert prediction_high == 0
+    prediction_boundary, _ = predict_record(pipeline, record, 0.75)
+    assert prediction_boundary == 0
+
     # Também funciona quando o registro não possui coluna "id".
     record_no_id = pd.DataFrame({"a": [2.0], "b": ["y"]})
-    prediction2, probability2 = predict_record(pipeline, record_no_id)
+    prediction2, probability2 = predict_record(pipeline, record_no_id, 0.54)
     assert prediction2 == 1
     assert probability2 == pytest.approx(0.75)
 
@@ -220,6 +224,29 @@ def test_apply_policy():
     assert apply_policy(0.7, 0.54) == REJECTED
 
 
+def test_predict_record_matches_apply_policy():
+    from default_detector.app.inference_logic import (
+        ACCEPTED,
+        apply_policy,
+        predict_record,
+    )
+
+    class FakePipeline:
+        def __init__(self, probability: float) -> None:
+            self.probability = probability
+
+        def predict_proba(self, features):
+            return np.array([[1 - self.probability, self.probability]])
+
+    threshold = 0.54
+    for probability in (0.1, 0.539, 0.54, 0.541, 0.9):
+        prediction, _ = predict_record(
+            FakePipeline(probability), pd.DataFrame({"a": [1.0]}), threshold
+        )
+        expected = 0 if apply_policy(probability, threshold) == ACCEPTED else 1
+        assert prediction == expected
+
+
 def test_inference_accepts_missing_interest_rate():
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import Pipeline
@@ -237,7 +264,9 @@ def test_inference_accepts_missing_interest_rate():
         ]
     ).fit(X, y)
 
-    prediction, probability = predict_record(pipeline, build_record(_valid_values()))
+    prediction, probability = predict_record(
+        pipeline, build_record(_valid_values()), 0.5
+    )
 
     assert prediction in (0, 1)
     assert 0.0 <= probability <= 1.0
