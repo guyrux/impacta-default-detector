@@ -223,3 +223,92 @@ def plot_permutation_importance(
     fig.tight_layout()
     _finalize_plot(path, dpi=dpi)
     return path
+
+
+def plot_oot_auc(
+    oot_validation: dict[str, Any],
+    save_path: str | Path | None = None,
+    output_dir: str | Path | None = None,
+    filename: str = "07_oot_auc.png",
+    dpi: int = 180,
+) -> Path | None:
+    """ROC-AUC por fold da validação fora da distribuição, incluindo o holdout."""
+    path = _resolve_save_path(save_path, output_dir, filename)
+    folds = oot_validation["folds"]
+    holdout = oot_validation["holdout"]
+    model_names = list(folds[0]["models"].keys())
+    labels = [f"Fold {fold['fold']}" for fold in folds] + ["Holdout"]
+    positions = list(range(1, len(folds) + 1)) + [len(folds) + 1]
+    palette = _rocket_palette(len(model_names))
+
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    for model_index, name in enumerate(model_names):
+        values = [fold["models"][name]["roc_auc"] for fold in folds]
+        values.append(holdout["models"][name]["roc_auc"])
+        ax.plot(
+            positions,
+            values,
+            marker="o",
+            label=name,
+            color=palette[model_index],
+            linewidth=2,
+        )
+    ax.axvline(len(folds) + 0.5, color="gray", linestyle=":", linewidth=1)
+    ax.set_xticks(positions)
+    ax.set_xticklabels(labels)
+    ax.set_ylim(0.5, 1.0)
+    ax.set_xlabel("Faixa crescente de tempo de histórico de crédito")
+    ax.set_ylabel("ROC-AUC")
+    ax.set_title("ROC-AUC fora da distribuição (proxy temporal)")
+    ax.legend()
+    fig.tight_layout()
+    _finalize_plot(path, dpi=dpi)
+    return path
+
+
+def plot_acceptance_curve(
+    acceptance: dict[str, Any],
+    save_path: str | Path | None = None,
+    output_dir: str | Path | None = None,
+    filename: str = "08_acceptance_curve.png",
+    dpi: int = 180,
+) -> Path | None:
+    """Inadimplência entre aceitos por taxa de aceite, com a meta de risco."""
+    path = _resolve_save_path(save_path, output_dir, filename)
+    curve = acceptance["test"]["curve"]
+    target = float(acceptance["target"]["max_bad_rate"])
+    rates = [row["requested_acceptance_rate"] * 100 for row in curve]
+    bad_rates = [row["bad_rate_accepted"] * 100 for row in curve]
+
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    palette = _rocket_palette(3)
+    ax.plot(rates, bad_rates, color=palette[0], linewidth=2, label="Inadimplência")
+    ax.axhline(
+        target * 100,
+        color=palette[1],
+        linestyle="--",
+        linewidth=1.5,
+        label=f"Meta de {target:.0%}",
+    )
+
+    maximum = acceptance["test"]["max_acceptance"]
+    if maximum.get("met"):
+        ax.scatter(
+            [maximum["realized_acceptance_rate"] * 100],
+            [maximum["bad_rate_accepted"] * 100],
+            color=palette[2],
+            zorder=5,
+            label=(
+                "Máximo aceite: "
+                f"{maximum['realized_acceptance_rate']:.0%} "
+                f"({maximum['bad_rate_accepted']:.1%} de inadimplência)"
+            ),
+        )
+
+    ax.set_xlabel("Taxa de aceite (%)")
+    ax.set_ylabel("Inadimplência entre aceitos (%)")
+    ax.set_title("Política de aceite")
+    ax.legend()
+    fig.tight_layout()
+    _finalize_plot(path, dpi=dpi)
+    return path
