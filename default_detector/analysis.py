@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -52,6 +53,9 @@ ACCEPTANCE_TARGET = {"max_bad_rate": 0.07}
 
 # Cenários de perda dado o default (LGD) usados na curva de aceite.
 LGD_SCENARIOS = (0.6, 1.0)
+
+# Métricas comparadas entre o teste, a CV e a validação fora da distribuição.
+EVALUATION_METRICS = ["roc_auc", "average_precision", "f1", "recall", "precision"]
 
 
 def build_preprocessor(add_indicator: bool = True) -> ColumnTransformer:
@@ -268,7 +272,7 @@ def _evaluate_configuration(
             X_train,
             y_train,
             cv=cv,
-            scoring=["roc_auc", "f1", "recall", "precision"],
+            scoring=["roc_auc", "average_precision", "f1", "recall", "precision"],
             n_jobs=-1,
         )
         cv_summary[name] = {
@@ -276,7 +280,7 @@ def _evaluate_configuration(
                 "mean": round(float(scores[f"test_{metric}"].mean()), 4),
                 "std": round(float(scores[f"test_{metric}"].std()), 4),
             }
-            for metric in ["roc_auc", "f1", "recall", "precision"]
+            for metric in EVALUATION_METRICS
         }
 
     return {
@@ -324,7 +328,7 @@ def _null_flag_ablation(
     models_payload: dict[str, Any] = {}
     for name in with_flags["results"]:
         test_metrics: dict[str, Any] = {}
-        for metric in ["roc_auc", "average_precision", "f1", "recall", "precision"]:
+        for metric in EVALUATION_METRICS:
             base = float(without_flags["results"][name][metric])
             flagged = float(with_flags["results"][name][metric])
             test_metrics[metric] = {
@@ -333,7 +337,7 @@ def _null_flag_ablation(
                 "delta": round(flagged - base, 4),
             }
         cv_metrics: dict[str, Any] = {}
-        for metric in ["roc_auc", "f1", "recall", "precision"]:
+        for metric in EVALUATION_METRICS:
             base = float(without_flags["cv"][name][metric]["mean"])
             flagged = float(with_flags["cv"][name][metric]["mean"])
             cv_metrics[metric] = {
@@ -440,6 +444,192 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def _value_boundaries(
+    counts: np.ndarray,
+    n_splits: int,
+    min_train_fraction: float = 1 / 3,
+) -> list[int]:
+    """Fronteiras (índices exclusivos) entre valores únicos ordenados.
+
+    A janela de treino cresce por valor: um mesmo valor de ``order_col`` nunca
+    aparece simultaneamente no treino e no teste. A janela inicial garante ao
+    menos ``min_train_fraction`` das linhas e dois valores únicos.
+    """
+    if n_splits < 1:
+        raise ValueError("n_splits deve ser maior ou igual a 1")
+    if len(counts) < n_splits + 2:
+        raise ValueError(
+            "Valores únicos insuficientes para a validação fora da distribuição"
+        )
+
+    cumulative = np.cumsum(counts)
+    total = int(cumulative[-1])
+    train_end = (
+        int(np.searchsorted(cumulative, min_train_fraction * total, side="left")) + 1
+    )
+    train_end = min(max(train_end, 2), len(counts) - n_splits)
+
+    boundaries = [train_end]
+    for fold in range(n_splits - 1):
+        start = boundaries[-1]
+        previous_rows = int(cumulative[start - 1])
+        remaining_rows = total - previous_rows
+        target = remaining_rows / (n_splits - fold)
+        max_end = len(counts) - (n_splits - fold - 1)
+        best_end = start
+        best_diff = float("inf")
+        for end in range(start, max_end + 1):
+            rows = int(cumulative[end - 1]) - previous_rows
+            diff = abs(rows - target)
+            if diff < best_diff:
+                best_diff = diff
+                best_end = end
+        boundaries.append(best_end)
+
+    boundaries.append(len(counts))
+    return boundaries
+
+
+def _holdout_boundary(counts: np.ndarray, train_fraction: float = 0.8) -> int:
+    """Fronteira que deixa a fração de treino mais próxima de ``train_fraction``."""
+    cumulative = np.cumsum(counts)
+    target = train_fraction * int(cumulative[-1])
+    candidates = range(1, len(counts))
+    return min(candidates, key=lambda index: abs(int(cumulative[index - 1]) - target))
+
+
+def _score_models(
+    X: pd.DataFrame,
+    y: pd.Series,
+    train_mask: np.ndarray,
+    test_mask: np.ndarray,
+    estimators: dict[str, Any],
+) -> dict[str, Any]:
+    """Treina cada modelo em um corte e devolve as métricas no teste do corte."""
+    X_train, X_test = X.loc[train_mask], X.loc[test_mask]
+    y_train, y_test = y.loc[train_mask], y.loc[test_mask]
+
+    model_metrics: dict[str, Any] = {}
+    for name, estimator in estimators.items():
+        pipeline = Pipeline(
+            [
+                ("prep", build_preprocessor()),
+                ("model", clone(estimator)),
+            ]
+        )
+        pipeline.fit(X_train, y_train)
+        pred = pipeline.predict(X_test)
+        prob = pipeline.predict_proba(X_test)[:, 1]
+        model_metrics[name] = {
+            "roc_auc": round(float(roc_auc_score(y_test, prob)), 4),
+            "average_precision": round(
+                float(average_precision_score(y_test, prob)), 4
+            ),
+            "f1": round(float(f1_score(y_test, pred, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_test, pred, zero_division=0)), 4),
+            "precision": round(
+                float(precision_score(y_test, pred, zero_division=0)), 4
+            ),
+        }
+    return model_metrics
+
+
+def distribution_shift_validation(
+    df: pd.DataFrame,
+    order_col: str = "Tempo de histórico de crédito",
+    n_splits: int = 5,
+    estimators: dict[str, Any] | None = None,
+    min_train_fraction: float = 1 / 3,
+    holdout_fraction: float = 0.8,
+) -> dict[str, Any]:
+    """Validação fora da distribuição usando uma proxy temporal.
+
+    O corte é feito por faixas do ``order_col``: a janela de treino cresce e o
+    teste usa apenas valores de histórico estritamente maiores que os do treino.
+    Como ``Tempo de histórico de crédito`` é correlacionado com a idade, o
+    resultado mede a capacidade de extrapolar para outro perfil de cliente, e
+    não a passagem do tempo.
+    """
+    if order_col not in df.columns:
+        raise ValueError(f"Coluna de ordenação ausente: {order_col}")
+
+    X = df.drop(columns=[TARGET_COLUMN])
+    y = df[TARGET_COLUMN].astype(int)
+    values, counts = np.unique(df[order_col].to_numpy(), return_counts=True)
+    order = np.argsort(values)
+    values, counts = values[order], counts[order]
+
+    boundaries = _value_boundaries(counts, n_splits, min_train_fraction)
+    model_factories = estimators if estimators is not None else build_estimators()
+
+    folds: list[dict[str, Any]] = []
+    for fold_index in range(n_splits):
+        train_values = values[: boundaries[fold_index]]
+        test_values = values[boundaries[fold_index] : boundaries[fold_index + 1]]
+        train_mask = df[order_col].isin(train_values).to_numpy()
+        test_mask = df[order_col].isin(test_values).to_numpy()
+        folds.append(
+            {
+                "fold": fold_index + 1,
+                "train_min": float(train_values.min()),
+                "train_max": float(train_values.max()),
+                "test_min": float(test_values.min()),
+                "test_max": float(test_values.max()),
+                "train_rows": int(train_mask.sum()),
+                "test_rows": int(test_mask.sum()),
+                "models": _score_models(
+                    X, y, train_mask, test_mask, model_factories
+                ),
+            }
+        )
+
+    summary = {
+        name: {
+            metric: {
+                "mean": round(
+                    float(np.mean([fold["models"][name][metric] for fold in folds])), 4
+                ),
+                "std": round(
+                    float(np.std([fold["models"][name][metric] for fold in folds])), 4
+                ),
+            }
+            for metric in EVALUATION_METRICS
+        }
+        for name in model_factories
+    }
+
+    holdout_index = _holdout_boundary(counts, holdout_fraction)
+    holdout_train_values = values[:holdout_index]
+    holdout_test_values = values[holdout_index:]
+    holdout_train_mask = df[order_col].isin(holdout_train_values).to_numpy()
+    holdout_test_mask = df[order_col].isin(holdout_test_values).to_numpy()
+    holdout = {
+        "train_min": float(holdout_train_values.min()),
+        "train_max": float(holdout_train_values.max()),
+        "test_min": float(holdout_test_values.min()),
+        "test_max": float(holdout_test_values.max()),
+        "train_rows": int(holdout_train_mask.sum()),
+        "test_rows": int(holdout_test_mask.sum()),
+        "train_fraction": round(
+            float(holdout_train_mask.mean()),
+            4,
+        ),
+        "models": _score_models(
+            X, y, holdout_train_mask, holdout_test_mask, model_factories
+        ),
+    }
+
+    return {
+        "order_column": order_col,
+        "n_splits": n_splits,
+        "strategy": "expanding_window_by_value",
+        "min_train_fraction": min_train_fraction,
+        "folds": folds,
+        "summary": summary,
+        "holdout": holdout,
+    }
+
+
 def build_analysis_payload(
     df: pd.DataFrame | None = None,
     project_root: str | Path | None = None,
@@ -448,6 +638,17 @@ def build_analysis_payload(
     quality = summarize_quality(source_df)
     descriptive = summarize_descriptive(source_df)
     modeling = train_and_evaluate_models(source_df)
+    oot = distribution_shift_validation(source_df)
+    oot["comparison"] = {
+        name: {
+            metric: {
+                "stratified_kfold": modeling["cv_summary"][name][metric],
+                "oot": oot["summary"][name][metric],
+            }
+            for metric in EVALUATION_METRICS
+        }
+        for name in modeling["cv_summary"]
+    }
 
     payload = {
         "dataset": {
@@ -474,6 +675,7 @@ def build_analysis_payload(
         "permutation_importance": modeling["permutation_importance"],
         "subgroup_diagnostics": modeling["subgroup_diagnostics"],
         "null_flag_ablation": modeling["null_flag_ablation"],
+        "oot_validation": oot,
         # Converte arrays NumPy das curvas ROC para listas, garantindo
         # serialização em JSON (evita TypeError: ndarray is not JSON serializable).
         "curves": [
