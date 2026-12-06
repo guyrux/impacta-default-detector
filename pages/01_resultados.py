@@ -245,7 +245,7 @@ def main() -> None:
             for fold in oot["folds"]:
                 rows.append(
                     {
-                        "Fold": fold["fold"],
+                        "Fold": str(fold["fold"]),
                         "Treino (histórico)": (
                             f"{int(fold['train_min'])}–{int(fold['train_max'])}"
                         ),

@@ -83,7 +83,7 @@ def main() -> None:
         display_df = pd.DataFrame({coluna: [record[coluna]] for coluna in display_cols}).T
         display_df.columns = ["Valor"]
         display_df["Valor"] = [
-            format_display_value(value) for value in display_df["Valor"]
+            str(format_display_value(value)) for value in display_df["Valor"]
         ]
         st.dataframe(display_df, width="stretch")
 
@@ -217,15 +217,15 @@ def main() -> None:
                         "Pedido recusado: probabilidade acima do limiar da "
                         "política de 7% de inadimplência."
                     )
-                st.dataframe(
-                    pd.DataFrame(
-                        {
-                            column: [format_display_value(new_record.iloc[0][column])]
-                            for column in new_record.columns
-                        }
-                    ).T.rename(columns={0: "Valor"}),
-                    width="stretch",
-                )
+                display_df = pd.DataFrame(
+                    {
+                        column: [
+                            str(format_display_value(new_record.iloc[0][column]))
+                        ]
+                        for column in new_record.columns
+                    }
+                ).T.rename(columns={0: "Valor"})
+                st.dataframe(display_df, width="stretch")
 
     st.divider()
 
