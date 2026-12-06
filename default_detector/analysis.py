@@ -46,6 +46,56 @@ CAT_COLUMNS = [
 
 TARGET_COLUMN = "status do empréstimo"
 
+# Política de aceite definida por apetite de risco: aceitar o máximo de pedidos
+# sem ultrapassar a inadimplência máxima entre os aceitos.
+ACCEPTANCE_TARGET = {"max_bad_rate": 0.07}
+
+# Cenários de perda dado o default (LGD) usados na curva de aceite.
+LGD_SCENARIOS = (0.6, 1.0)
+
+
+def build_preprocessor(add_indicator: bool = False) -> ColumnTransformer:
+    """Cria o pré-processamento comum aos modelos.
+
+    ``add_indicator`` liga as flags de valor ausente do imputador numérico
+    (criadas dentro do pipeline, sem vazamento de dados).
+    """
+    numeric_steps = [
+        ("imp", SimpleImputer(strategy="median", add_indicator=add_indicator)),
+        ("scale", StandardScaler()),
+    ]
+    return ColumnTransformer(
+        transformers=[
+            ("num", Pipeline(numeric_steps), NUM_COLUMNS),
+            (
+                "cat",
+                Pipeline(
+                    [
+                        ("imp", SimpleImputer(strategy="most_frequent")),
+                        ("oh", OneHotEncoder(handle_unknown="ignore")),
+                    ]
+                ),
+                CAT_COLUMNS,
+            ),
+        ]
+    )
+
+
+def build_estimators() -> dict[str, Any]:
+    """Cria instâncias novas dos modelos comparados no projeto."""
+    return {
+        "Regressão Logística": LogisticRegression(
+            max_iter=1500, class_weight="balanced", random_state=42
+        ),
+        "Random Forest": RandomForestClassifier(
+            n_estimators=350,
+            min_samples_leaf=3,
+            class_weight="balanced",
+            random_state=42,
+            n_jobs=-1,
+        ),
+    }
+
 
 def get_project_root(project_root: str | Path | None = None) -> Path:
     if project_root is not None:
@@ -155,43 +205,9 @@ def train_and_evaluate_models(df: pd.DataFrame) -> dict[str, Any]:
         X, y, test_size=0.2, random_state=42, stratify=y
     )
 
-    preprocessor = ColumnTransformer(
-        transformers=[
-            (
-                "num",
-                Pipeline(
-                    [
-                        ("imp", SimpleImputer(strategy="median")),
-                        ("scale", StandardScaler()),
-                    ]
-                ),
-                NUM_COLUMNS,
-            ),
-            (
-                "cat",
-                Pipeline(
-                    [
-                        ("imp", SimpleImputer(strategy="most_frequent")),
-                        ("oh", OneHotEncoder(handle_unknown="ignore")),
-                    ]
-                ),
-                CAT_COLUMNS,
-            ),
-        ]
-    )
+    preprocessor = build_preprocessor(add_indicator=False)
 
-    models = {
-        "Regressão Logística": LogisticRegression(
-            max_iter=1500, class_weight="balanced", random_state=42
-        ),
-        "Random Forest": RandomForestClassifier(
-            n_estimators=350,
-            min_samples_leaf=3,
-            class_weight="balanced",
-            random_state=42,
-            n_jobs=-1,
-        ),
-    }
+    models = build_estimators()
 
     results: dict[str, Any] = {}
     fitted_models: dict[str, Pipeline] = {}
@@ -428,43 +444,8 @@ def train_best_pipeline(df: pd.DataFrame) -> Any:
     X = df.drop(columns=[TARGET_COLUMN])
     y = df[TARGET_COLUMN].astype(int)
 
-    preprocessor = ColumnTransformer(
-        transformers=[
-            (
-                "num",
-                Pipeline(
-                    [
-                        ("imp", SimpleImputer(strategy="median")),
-                        ("scale", StandardScaler()),
-                    ]
-                ),
-                NUM_COLUMNS,
-            ),
-            (
-                "cat",
-                Pipeline(
-                    [
-                        ("imp", SimpleImputer(strategy="most_frequent")),
-                        ("oh", OneHotEncoder(handle_unknown="ignore")),
-                    ]
-                ),
-                CAT_COLUMNS,
-            ),
-        ]
-    )
-
-    if best_name == "Regressão Logística":
-        estimator = LogisticRegression(
-            max_iter=1500, class_weight="balanced", random_state=42
-        )
-    else:
-        estimator = RandomForestClassifier(
-            n_estimators=350,
-            min_samples_leaf=3,
-            class_weight="balanced",
-            random_state=42,
-            n_jobs=-1,
-        )
+    preprocessor = build_preprocessor(add_indicator=False)
+    estimator = build_estimators()[best_name]
 
     pipeline = Pipeline([("prep", preprocessor), ("model", estimator)])
     pipeline.fit(X, y)
