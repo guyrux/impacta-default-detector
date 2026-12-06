@@ -47,11 +47,13 @@ poetry run python -m default_detector.analyze_python
 O projeto inclui um aplicativo Streamlit com duas páginas:
 
 - **Resultados** (`pages/01_resultados.py`): apresenta qualidade dos dados, estatísticas
-  descritivas, comparação de modelos, validação cruzada, visualizações e diagnósticos de
-  subgrupos, a partir de `artifacts/analysis_results.json` (gerado automaticamente se ausente).
-- **Inferência** (`pages/02_inferencia.py`): seleciona um registro da base por ID e exibe a
-  predição (classe e probabilidade) usando o modelo salvo em `models/best_model.joblib`
-  (treinado e salvo automaticamente se ausente).
+  descritivas, comparação de modelos, validação cruzada, validação fora da distribuição,
+  política de aceite, flags de valores ausentes, visualizações e diagnósticos de subgrupos,
+  a partir de `artifacts/analysis_results.json` (gerado automaticamente se ausente).
+- **Inferência** (`pages/02_inferencia.py`): seleciona um registro da base por ID ou recebe
+  manualmente os dados de um novo cliente, exibe a predição (classe e probabilidade) e aplica
+  a política de aceite usando o modelo salvo em `models/best_model.joblib` (treinado e salvo
+  automaticamente se ausente).
 
 Execute o aplicativo:
 
@@ -68,12 +70,55 @@ poetry run streamlit run app.py
 - Comparação entre Regressão Logística e Random Forest, com divisão estratificada de treino e teste (80/20) e validação cruzada estratificada de cinco folds no conjunto de treino.
 - Avaliação por acurácia, precisão, recall, F1, ROC-AUC e average precision; inclui matriz de confusão e relatório de classificação.
 - Importância por permutação do modelo com maior ROC-AUC no conjunto de teste e diagnósticos de subgrupos.
+- Flags de valor ausente para `tempo de emprego` e `taxa de juros do empréstimo`, criadas dentro do pipeline, com ablação comparando os modelos com e sem as flags.
+- Validação fora da distribuição por faixas crescentes de `Tempo de histórico de crédito`, com cinco folds expansivos e um holdout único.
+- Política de aceite por apetite de risco: maior taxa de aceite que mantém a inadimplência entre os aceitos em até 7%.
 
 A classe `1` é tratada pelo código como a classe positiva. A interpretação de negócio de cada valor de `loan_status` deve seguir a documentação da fonte dos dados.
 
+## Validação e política de aceite
+
+### Flags de valores ausentes
+
+A ausência de `tempo de emprego` é informativa: a inadimplência é de 31,5% entre os registros
+sem esse valor, contra 21,5% entre os preenchidos (+10 p.p.). Já a ausência de
+`taxa de juros do empréstimo` quase não muda a inadimplência (20,7% contra 21,9%). As duas
+flags são criadas pelo `SimpleImputer(add_indicator=True)` dentro do pipeline, sem vazamento.
+A ablação mostra o efeito conjunto das flags nas métricas de teste e na validação cruzada, e
+os coeficientes da Regressão Logística indicam o peso de cada uma.
+
+### Validação fora da distribuição (proxy temporal)
+
+Os cortes são feitos nas fronteiras entre valores de `Tempo de histórico de crédito`: a janela
+de treino cresce e o teste usa apenas valores estritamente maiores. Com os dados atuais, os
+folds treinam até os valores 3, 4, 6, 8 e 10 e testam as faixas seguintes; o holdout treina
+até 8 (77,9% da base) e testa de 9 em diante.
+
+Essa validação é uma **proxy** e tem limitações importantes:
+
+- `Tempo de histórico de crédito` tem correlação de 0,86 com `idade`, então o teste mede a
+  capacidade de extrapolar para clientes mais velhos ou com histórico mais longo, e não a
+  passagem real do tempo.
+- O modelo não vê no treino valores de histórico que aparecem no teste; a Random Forest não
+  extrapola para fora da faixa observada, o que torna o cenário conservador.
+- Os cortes não simulam safras de crédito nem mudanças macroeconômicas.
+
+### Política de aceite
+
+A meta escolhida é de **até 7% de inadimplência entre os aceitos**, definida por apetite de
+risco. Aceitando os pedidos de menor probabilidade até o limiar, o maior aceite que respeita a
+meta foi de 82% no teste (6,87% de inadimplência), 81,8% em média na validação cruzada e entre
+81% e 84% nos folds fora da distribuição. A curva de aceite registra, para cada taxa, o limiar,
+a inadimplência entre aceitos, a fração de inadimplentes rejeitados e o lucro em dois cenários
+de perda (LGD de 60% e de 100% do valor emprestado).
+
+O dataset não informa a perda real nem o prazo do empréstimo. Os cenários de LGD são hipóteses
+para justificar a meta e não devem ser lidos como previsão de lucro.
+
 ## Arquivos gerados
 
-- `artifacts/analysis_results.json`: métricas, estatísticas, verificações de qualidade, importância das variáveis e diagnósticos por subgrupo.
+- `artifacts/analysis_results.json`: métricas, estatísticas, verificações de qualidade, importância das variáveis, diagnósticos por subgrupo, ablação das flags, validação fora da distribuição e política de aceite.
+- `models/best_model.joblib`: pipeline treinado na base completa para inferência.
 - `data/interim/cleaned_credit_risk_dataset.csv`: CSV exportado com os nomes originais das colunas em português. A imputação usada nos modelos não é aplicada a essa exportação.
 - `figures/01_target_distribution.png`: distribuição do alvo.
 - `figures/02_numeric_by_target.png`: variáveis numéricas por classe.
@@ -81,6 +126,8 @@ A classe `1` é tratada pelo código como a classe positiva. A interpretação d
 - `figures/04_categorical_payment_rates.png`: média do alvo por categoria.
 - `figures/05_roc_curves.png`: curvas ROC no conjunto de teste.
 - `figures/06_permutation_importance.png`: importância por permutação.
+- `figures/07_oot_auc.png`: ROC-AUC por fold da validação fora da distribuição.
+- `figures/08_acceptance_curve.png`: curva da política de aceite.
 
 ## Estrutura do projeto
 
