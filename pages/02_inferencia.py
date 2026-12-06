@@ -12,11 +12,21 @@ from default_detector.analysis import (
     load_model,
 )
 from default_detector.app.common import inject_css
-from default_detector.app.inference import ensure_model, header
-from default_detector.app.inference_logic import load_data_with_id, predict_record
+from default_detector.app.inference import ensure_model, header, record_form
+from default_detector.app.inference_logic import (
+    ACCEPTED,
+    apply_policy,
+    build_record,
+    format_display_value,
+    load_data_with_id,
+    predict_record,
+    validate_record,
+)
+from default_detector.app.results_data import ensure_payload
 
 ROOT = get_project_root()
 MODEL_PATH = get_model_dir(ROOT) / "best_model.joblib"
+JSON_PATH = ROOT / "artifacts" / "analysis_results.json"
 
 
 def main() -> None:
@@ -73,8 +83,7 @@ def main() -> None:
         display_df = pd.DataFrame({coluna: [record[coluna]] for coluna in display_cols}).T
         display_df.columns = ["Valor"]
         display_df["Valor"] = [
-            "Não informado" if pd.isna(value) else value
-            for value in display_df["Valor"]
+            format_display_value(value) for value in display_df["Valor"]
         ]
         st.dataframe(display_df, width="stretch")
 
@@ -138,6 +147,85 @@ def main() -> None:
             label="Probabilidade da classe negativa (0)",
             value=f"{1 - probability:.1%}",
         )
+
+    st.divider()
+
+    # ---------------------------------------------------------------
+    # Novo cliente (entrada manual)
+    # ---------------------------------------------------------------
+    st.markdown(
+        """
+        <div class="section">
+          <div class="section-header">
+            <span class="section-number"></span>
+            <h2 class="section-title">Novo cliente</h2>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    payload = ensure_payload(ROOT, JSON_PATH)
+    maximum = (
+        payload.get("acceptance", {})
+        .get("test", {})
+        .get("max_acceptance", {})
+    )
+    threshold = maximum.get("threshold")
+    if threshold is None:
+        st.warning(
+            "Regenere a análise para calcular o limiar da política de aceite."
+        )
+    else:
+        st.caption(
+            "A decisão usa o limiar "
+            f"{float(threshold):.3f} da política de aceite "
+            "(até 7% de inadimplência entre os aceitos). O limiar foi calculado "
+            "no teste; o modelo salvo é treinado na base inteira, então a "
+            "decisão é uma aproximação."
+        )
+        values = record_form(df)
+        if values is not None:
+            new_record = build_record(values)
+            problems = validate_record(new_record)
+            if problems:
+                st.error(
+                    "Corrija os valores informados:\n\n- " + "\n- ".join(problems)
+                )
+            else:
+                new_prediction, new_probability = predict_record(
+                    pipeline, new_record
+                )
+                decision = apply_policy(new_probability, float(threshold))
+                col_prob, col_class, col_decision = st.columns(3)
+                with col_prob:
+                    st.metric(
+                        "Probabilidade da classe positiva (1)",
+                        f"{new_probability:.1%}",
+                    )
+                with col_class:
+                    st.metric("Classe prevista", str(new_prediction))
+                with col_decision:
+                    st.metric("Decisão da política", decision)
+                if decision == ACCEPTED:
+                    st.success(
+                        "Pedido aceito: probabilidade abaixo do limiar da "
+                        "política de 7% de inadimplência."
+                    )
+                else:
+                    st.error(
+                        "Pedido recusado: probabilidade acima do limiar da "
+                        "política de 7% de inadimplência."
+                    )
+                st.dataframe(
+                    pd.DataFrame(
+                        {
+                            column: [format_display_value(new_record.iloc[0][column])]
+                            for column in new_record.columns
+                        }
+                    ).T.rename(columns={0: "Valor"}),
+                    width="stretch",
+                )
 
     st.divider()
 
