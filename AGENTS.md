@@ -59,8 +59,9 @@ reprodutibilidade, métricas documentadas) em cada etapa.
   `ROOT`/`JSON_PATH`/`MODEL_PATH`: viram parâmetros das funções. Módulos seguros para
   importação, sem efeitos colaterais.
 - `analyze_python.py`: shim na raiz que chama `default_detector.analyze_python.main()`;
-  preferir executar com `poetry run python -m default_detector.analyze_python`. Duplica a
-  lógica do pacote; ao alterar regras de análise, mantenha os dois coerentes.
+  preferir executar com `poetry run python -m default_detector.analyze_python`. O módulo do
+  pacote reaproveita as funções de `analysis.py` e `plots.py` para gerar JSON, figuras, modelo
+  e CSV intermediário, sem duplicar regras de análise.
 - `notebooks/`: notebooks das fases do CRISP-ML(Q). Eles importam do pacote, em vez de
   redefinir a lógica.
 - `tests/`: testes com pytest.
